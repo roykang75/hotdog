@@ -828,7 +828,8 @@
       doc.querySelectorAll(TRANSLATION_NODE_SELECTOR).forEach((el) => el.remove());
     }
     refitFrames();
-    stopSubtitleSync();
+    // YouTube 자막 오버레이는 여기서 끄지 않는다 — 플레이어의 🌭 버튼이 따로 제어하며,
+    // 페이지(댓글 등) 번역/제거가 보고 있던 자막까지 꺼 버리면 버튼 표시와도 어긋난다.
     if (translationHidden) {
       translationHidden = false;
       document.body.classList.remove('hotdog-hide-translation');
@@ -855,6 +856,8 @@
   let subtitleOverlay = null;
   let ytSubtitleBtn = null;
   let ytSubtitleActive = false;
+  // 오버레이를 끌 때마다 증가 — 진행 중인 자막 번역이 자신이 취소됐는지 판별하는 데 쓴다
+  let subtitleSession = 0;
 
   function isYouTubeWatch() {
     return location.hostname.includes('youtube.com') && location.pathname === '/watch';
@@ -893,40 +896,106 @@
     });
   }
 
-  // 자막 배열을 in-place로 점진적 번역 (오버레이는 이미 표시 중)
-  async function translateSubtitlesInPlace(subtitles, targetLang, engine, aiConfig) {
-    const texts = subtitles.map((s) => s.text);
-    const useAI = engine === 'ai' && aiConfig;
+  const SUB_BATCH = 30;
+  const SUB_GOOGLE_CONCURRENCY = 5;
 
-    const SUB_BATCH = 30;
-    for (let i = 0; i < texts.length; i += SUB_BATCH) {
-      const batch = texts.slice(i, i + SUB_BATCH);
-      let results;
-      if (useAI) {
-        // 실패 시 배치를 절반으로 줄여 재시도
-        try {
-          results = await translateTextWithAI(batch, targetLang, aiConfig);
-        } catch (err) {
-          const mid = Math.ceil(batch.length / 2);
-          const r1 = await translateTextWithAI(batch.slice(0, mid), targetLang, aiConfig).catch(() => new Array(mid).fill(''));
-          const r2 = await translateTextWithAI(batch.slice(mid), targetLang, aiConfig).catch(() => new Array(batch.length - mid).fill(''));
-          results = [...r1, ...r2];
-        }
-      } else {
-        results = await Promise.all(
-          batch.map((t) => translateTextGoogle(t, targetLang).catch(() => t))
-        );
-      }
-
-      // 번역 결과를 원본 배열에 in-place 반영 → sync 핸들러가 자동 반영
-      for (let j = 0; j < results.length; j++) {
-        const idx = i + j;
-        if (idx < subtitles.length && results[j] && results[j] !== subtitles[idx].text) {
-          subtitles[idx].translatedText = results[j];
-          subtitles[idx]._translated = true;
-        }
+  // Google 자막 한 줄 번역 — 실패하면 잠시 뒤 한 번 더 시도하고, 끝내 실패하면 ''(미번역)
+  async function translateSubtitleGoogle(text, targetLang) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return ((await translateTextGoogle(text, targetLang)) || '').trim();
+      } catch {
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
       }
     }
+    return '';
+  }
+
+  // 자막 한 배치를 번역하고, 결과가 나오는 대로 onResult(배치 내 위치, 번역문)을 부른다.
+  // 실패한 줄은 부르지 않는다.
+  async function translateSubtitleBatch(batch, targetLang, useAI, aiConfig, isCancelled, onResult) {
+    if (useAI) {
+      const run = async (from, to) => {
+        const results = await translateTextWithAI(batch.slice(from, to), targetLang, aiConfig);
+        results.forEach((r, k) => { if (r) onResult(from + k, r); });
+      };
+      // 실패 시 배치를 절반으로 줄여 재시도
+      try {
+        await run(0, batch.length);
+      } catch {
+        const mid = Math.ceil(batch.length / 2);
+        await run(0, mid).catch(() => {});
+        if (!isCancelled()) await run(mid, batch.length).catch(() => {});
+      }
+      return;
+    }
+    // Google: 페이지 번역과 같이 동시 요청 수를 제한해 rate limit 회피.
+    // 한 줄이 재시도로 늦어져도 나머지 줄은 먼저 화면에 반영되도록 줄 단위로 알린다.
+    for (let j = 0; j < batch.length; j += SUB_GOOGLE_CONCURRENCY) {
+      if (isCancelled()) break;
+      await Promise.all(batch.slice(j, j + SUB_GOOGLE_CONCURRENCY).map(async (t, k) => {
+        const r = await translateSubtitleGoogle(t, targetLang);
+        if (r) onResult(j + k, r);
+      }));
+    }
+  }
+
+  // 자막 배열을 in-place로 점진적 번역 (오버레이는 이미 표시 중)
+  // - isCancelled(): 자막을 끄거나 다른 영상으로 이동하면 true → 남은 요청을 보내지 않는다
+  // - getTimeMs(): 현재 재생 위치. 매 배치마다 다시 읽어 "지금 보고 있는 곳"부터 번역한다
+  //   (탐색하면 다음 배치부터 새 위치를 따라가고, 끝까지 가면 앞부분으로 돌아온다)
+  async function translateSubtitlesInPlace(subtitles, targetLang, engine, aiConfig, isCancelled, getTimeMs) {
+    const useAI = engine === 'ai' && aiConfig;
+    const engineKey = useAI ? `ai:${aiConfig.model}` : engine;
+    const keyOf = (idx) => cacheKey(subtitles[idx].text, targetLang, engineKey);
+    const apply = (idx, translated) => {
+      if (translated && translated !== subtitles[idx].text) {
+        subtitles[idx].translatedText = translated;
+        subtitles[idx]._translated = true;
+      }
+    };
+    // 번역 결과가 도착하면 timeupdate를 기다리지 않고 바로 다시 그린다 (일시정지 중에도 갱신)
+    const refresh = () => { if (!isCancelled() && subtitleSyncHandler) subtitleSyncHandler(); };
+
+    // 캐시에 있는 줄은 즉시 반영 — 껐다 켜거나 같은 영상을 다시 볼 때 재요청하지 않는다
+    await loadCache();
+    const pending = new Set();
+    for (let i = 0; i < subtitles.length; i++) {
+      const cached = cacheGet(keyOf(i));
+      if (cached) apply(i, cached);
+      else pending.add(i);
+    }
+    refresh();
+
+    const n = subtitles.length;
+    let added = false;
+    while (pending.size > 0 && !isCancelled()) {
+      const timeMs = getTimeMs();
+      let start = subtitles.findIndex((s) => s.endMs > timeMs);
+      if (start < 0) start = 0;
+
+      const batchIdx = [];
+      for (let k = 0; k < n && batchIdx.length < SUB_BATCH; k++) {
+        const idx = (start + k) % n;
+        if (pending.has(idx)) batchIdx.push(idx);
+      }
+
+      // 실패한 줄도 pending에서 빼서 같은 줄을 무한 재시도하지 않는다
+      for (const idx of batchIdx) pending.delete(idx);
+
+      await translateSubtitleBatch(
+        batchIdx.map((idx) => subtitles[idx].text), targetLang, useAI, aiConfig, isCancelled,
+        (j, translated) => {
+          const idx = batchIdx[j];
+          transCache.set(keyOf(idx), translated);
+          added = true;
+          apply(idx, translated);
+          refresh();
+        }
+      );
+    }
+
+    if (added) saveCache();
   }
 
   function createSubtitleOverlay() {
@@ -986,6 +1055,7 @@
   }
 
   function stopSubtitleSync() {
+    subtitleSession++;
     if (subtitleSyncHandler && subtitleSyncVideo) {
       subtitleSyncVideo.removeEventListener('timeupdate', subtitleSyncHandler);
     }
@@ -1043,12 +1113,15 @@
     if (!isYouTubeWatch()) return 0;
 
     try {
+      const videoId = getVideoId();
       let rawSubs;
-      if (prefetchedSubs && prefetchVideoId === getVideoId()) {
+      if (prefetchedSubs && prefetchVideoId === videoId) {
         rawSubs = prefetchedSubs;
       } else {
         rawSubs = await fetchSubtitlesFromMainWorld();
       }
+      // 자막을 기다리는 동안 다른 영상으로 이동했다면 이전 영상 자막을 띄우지 않는다
+      if (getVideoId() !== videoId) { return 0; }
       if (rawSubs.length === 0) { return 0; }
 
       const subtitles = mergeSubtitles(rawSubs);
@@ -1063,8 +1136,14 @@
       startSubtitleSync(subtitles);
 
       // 백그라운드에서 점진적 번역 (in-place 업데이트 → sync 핸들러가 자동 반영)
-      translateSubtitlesInPlace(subtitles, targetLang, engine, aiConfig)
-        .catch(() => {});
+      // 이 오버레이가 꺼지면(세션 번호 변경) 번역도 멈춘다
+      const session = subtitleSession;
+      const video = subtitleSyncVideo;
+      translateSubtitlesInPlace(
+        subtitles, targetLang, engine, aiConfig,
+        () => session !== subtitleSession,
+        () => (video ? video.currentTime * 1000 : 0)
+      ).catch(() => {});
 
       return subtitles.length;
     } catch {
@@ -1137,63 +1216,50 @@
     ensureYouTubeButtonObserver();
   }
 
+  function setYtButtonState(btn, state) {
+    if (!btn) return;
+    btn.innerHTML = state === 'active' ? YT_ICON_ACTIVE : (state === 'loading' ? YT_ICON_LOADING : YT_ICON_DEFAULT);
+    btn.title = state === 'active' ? '자막 제거' : (state === 'loading' ? '번역 중...' : '자막 번역');
+    btn.classList.toggle('hotdog-yt-btn--active', state === 'active');
+    btn.disabled = state === 'loading';
+  }
+
   async function onYtBtnClick() {
+    // 기다리는 동안 SPA 이동으로 ytSubtitleBtn이 교체/제거될 수 있으므로 클릭된 버튼을 붙잡아 둔다
+    const btn = ytSubtitleBtn;
+    if (!btn) return;
+
     if (ytSubtitleActive) {
       stopSubtitleSync();
       ytSubtitleActive = false;
-      ytSubtitleBtn.innerHTML = YT_ICON_DEFAULT;
-      ytSubtitleBtn.title = '자막 번역';
-      ytSubtitleBtn.classList.remove('hotdog-yt-btn--active');
+      setYtButtonState(btn, 'idle');
       return;
     }
 
-    // 저장된 설정 읽기
-    const settings = await new Promise((resolve) => {
-      chrome.storage.local.get(['targetLang', 'engine', 'aiServers'], resolve);
-    });
-
+    const settings = await getStoredSettings();
     const targetLang = settings.targetLang || 'ko';
-    let engine = settings.engine || 'google';
-    let aiConfig = null;
+    const { engine, aiConfig } = parseEngine(settings);
 
-    if (engine.startsWith('ai:')) {
-      const serverId = engine.slice(3);
-      const server = (settings.aiServers || []).find((s) => s.id === serverId);
-      if (server) {
-        engine = 'ai';
-        aiConfig = {
-          endpoint: server.endpoint.replace(/\/+$/, ''),
-          model: server.model,
-          apiKey: server.apiKey,
-        };
-      } else {
-        engine = 'google';
-      }
-    }
+    setYtButtonState(btn, 'loading');
 
-    ytSubtitleBtn.innerHTML = YT_ICON_LOADING;
-    ytSubtitleBtn.title = '번역 중...';
-    ytSubtitleBtn.disabled = true;
-
+    let count = 0;
     try {
-      const count = await handleYouTubeSubtitles(targetLang, engine, aiConfig);
-      if (count > 0) {
-        ytSubtitleActive = true;
-        ytSubtitleBtn.innerHTML = YT_ICON_ACTIVE;
-        ytSubtitleBtn.title = '자막 제거';
-        ytSubtitleBtn.classList.add('hotdog-yt-btn--active');
-      } else {
-        ytSubtitleBtn.innerHTML = YT_ICON_DEFAULT;
-        ytSubtitleBtn.title = '자막 없음';
-        setTimeout(() => {
-          if (ytSubtitleBtn) { ytSubtitleBtn.innerHTML = YT_ICON_DEFAULT; ytSubtitleBtn.title = '자막 번역'; }
-        }, 2000);
-      }
-    } catch {
-      ytSubtitleBtn.innerHTML = YT_ICON_DEFAULT;
-      ytSubtitleBtn.title = '자막 번역';
+      count = await handleYouTubeSubtitles(targetLang, engine, aiConfig);
+    } catch {}
+
+    // 그 사이 다른 영상으로 이동해 버튼이 새로 만들어졌다면 새 버튼 상태는 건드리지 않는다
+    if (btn !== ytSubtitleBtn) return;
+
+    if (count > 0) {
+      ytSubtitleActive = true;
+      setYtButtonState(btn, 'active');
+    } else {
+      setYtButtonState(btn, 'idle');
+      btn.title = '자막 없음';
+      setTimeout(() => {
+        if (btn === ytSubtitleBtn && !ytSubtitleActive) btn.title = '자막 번역';
+      }, 2000);
     }
-    ytSubtitleBtn.disabled = false;
   }
 
   // YouTube SPA 네비게이션 시 자막 오버레이 자동 제거 + 버튼 재생성 + 사전 로딩

@@ -60,6 +60,61 @@
     return origSend.call(this, ...args);
   };
 
+  function decodeEntities(s) {
+    return s
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+      .replace(/&amp;/g, '&');
+  }
+
+  // 자막 응답 본문 → [{ startMs, endMs, text }]
+  // json3(JSON) 우선, 실패하면 XML 두 형식을 regex로 읽는다.
+  // (DOMParser는 YouTube의 Trusted Types 정책에 의해 차단되므로 regex 사용.
+  //  한계: 속성 값에 escape되지 않은 '<'/'>' 가 있으면 매칭이 깨져 데이터가 누락될 수 있으나 XSS 위험은 없음)
+  function parseSubtitleText(text) {
+    const subs = [];
+    try {
+      const data = JSON.parse(text);
+      for (const ev of data.events || []) {
+        if (!ev.segs) continue;
+        const t = ev.segs
+          .map((s) => s.utf8 || '')
+          .join('')
+          .trim();
+        if (!t || t === '\n') continue;
+        subs.push({ startMs: ev.tStartMs, endMs: ev.tStartMs + (ev.dDurationMs || 0), text: t });
+      }
+      return subs;
+    } catch { /* JSON이 아니면 XML로 시도 */ }
+
+    // srv1: <text start="초" dur="초">…</text>
+    const srv1 = /<text[^>]*start="([\d.]+)"[^>]*dur="([\d.]+)"[^>]*>([\s\S]*?)<\/text>/g;
+    let match;
+    while ((match = srv1.exec(text)) !== null) {
+      const s = parseFloat(match[1]) * 1000;
+      const d = parseFloat(match[2]) * 1000;
+      const t = decodeEntities(match[3]).trim();
+      if (t) subs.push({ startMs: s, endMs: s + d, text: t });
+    }
+    if (subs.length > 0) return subs;
+
+    // srv3: <p t="밀리초" d="밀리초">…<s>단어</s>…</p> (속성 순서 무관, 내부 <s> 태그 제거)
+    const srv3 = /<p\b([^>]*)>([\s\S]*?)<\/p>/g;
+    while ((match = srv3.exec(text)) !== null) {
+      const tAttr = match[1].match(/\bt="(\d+)"/);
+      if (!tAttr) continue;
+      const dAttr = match[1].match(/\bd="(\d+)"/);
+      const s = parseInt(tAttr[1], 10);
+      const d = dAttr ? parseInt(dAttr[1], 10) : 0;
+      const t = decodeEntities(match[2].replace(/<[^>]+>/g, '')).trim();
+      if (t) subs.push({ startMs: s, endMs: s + d, text: t });
+    }
+    return subs;
+  }
+
   // --- Content script 요청 처리 ---
   document.addEventListener('hotdog-fetch-subs', async () => {
     const done = (subs) => {
@@ -147,40 +202,7 @@
         return;
       }
 
-      // 파싱
-      let subs = [];
-      try {
-        const data = JSON.parse(text);
-        for (const ev of data.events || []) {
-          if (!ev.segs) continue;
-          const t = ev.segs
-            .map((s) => s.utf8 || '')
-            .join('')
-            .trim();
-          if (!t || t === '\n') continue;
-          subs.push({ startMs: ev.tStartMs, endMs: ev.tStartMs + (ev.dDurationMs || 0), text: t });
-        }
-      } catch {
-        // fallback: json3 파싱 실패 시에만 도달 (YouTube는 srv3 XML 또는 TTML을 줄 수 있음)
-        // DOMParser는 YouTube의 Trusted Types 정책에 의해 차단되므로 regex 사용.
-        // 한계: <text> 속성 내 escape되지 않은 '<' 가 있으면 매칭이 깨질 수 있음 → 데이터 누락은 있지만 XSS 위험 없음.
-        const regex = /<text[^>]*start="([\d.]+)"[^>]*dur="([\d.]+)"[^>]*>([\s\S]*?)<\/text>/g;
-        let match;
-        while ((match = regex.exec(text)) !== null) {
-          const s = parseFloat(match[1]) * 1000;
-          const d = parseFloat(match[2]) * 1000;
-          const t = match[3]
-            .replace(/&amp;/g, '&')
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&#39;/g, "'")
-            .replace(/&quot;/g, '"')
-            .trim();
-          if (t) subs.push({ startMs: s, endMs: s + d, text: t });
-        }
-      }
-
-      done(subs);
+      done(parseSubtitleText(text));
     } catch {
       done([]);
     }
