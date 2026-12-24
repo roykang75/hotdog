@@ -19,6 +19,7 @@ const summarizeBtn = document.getElementById('summarizeBtn');
 const captureHideSelect = document.getElementById('captureHide');
 const settingsBtn = document.getElementById('settingsBtn');
 const settingsStatus = document.getElementById('settingsStatus');
+const fabVisibleToggle = document.getElementById('fabVisible');
 
 const LANG_NAMES = {
   ko: 'Korean', en: 'English', ja: 'Japanese',
@@ -54,15 +55,29 @@ document.getElementById('clearCacheBtn').addEventListener('click', () => {
   chrome.storage.local.remove('hotdogCache', () => {
     // 열려 있는 탭의 메모리 캐시도 비운다 — 그대로 두면 그 탭의 다음 번역이
     // 옛 캐시를 저장소에 다시 써서 삭제가 되돌려진다.
-    chrome.tabs.query({}, (tabs) => {
-      for (const tab of tabs || []) {
-        if (tab.id == null) continue;
-        chrome.tabs.sendMessage(tab.id, { action: 'clearCache' }, () => void chrome.runtime.lastError);
-      }
-    });
+    broadcastToTabs({ action: 'clearCache' });
     settingsStatus.textContent = '번역 캐시가 삭제되었습니다.';
     settingsStatus.className = 'status success';
   });
+});
+
+// 열려 있는 모든 탭의 content script에 알린다 (content script가 없는 탭의 오류는 무시)
+function broadcastToTabs(message) {
+  chrome.tabs.query({}, (tabs) => {
+    for (const tab of tabs || []) {
+      if (tab.id == null) continue;
+      chrome.tabs.sendMessage(tab.id, message, () => void chrome.runtime.lastError);
+    }
+  });
+}
+
+// --- 플로팅 버튼(FAB) 표시 스위치 ---
+
+fabVisibleToggle.addEventListener('change', () => {
+  const visible = fabVisibleToggle.checked;
+  // 저장해 두면 새로 여는 탭이 따르고, 이미 열린 탭에는 바로 알린다
+  chrome.storage.local.set({ fabVisible: visible });
+  broadcastToTabs({ action: 'setFabVisible', visible });
 });
 
 // --- 요약 기능 ---
@@ -159,7 +174,7 @@ summarizeBtn.addEventListener('click', async () => {
 
 // --- 마이그레이션 + 초기 로드 ---
 
-chrome.storage.local.get(['targetLang', 'engine', 'aiEndpoint', 'aiModel', 'aiApiKey', 'aiServers', 'captureHideSec'], (result) => {
+chrome.storage.local.get(['targetLang', 'engine', 'aiEndpoint', 'aiModel', 'aiApiKey', 'aiServers', 'captureHideSec', 'fabVisible'], (result) => {
   // 기존 flat 키 → aiServers 배열 마이그레이션
   if (result.aiEndpoint && !result.aiServers) {
     const migrated = {
@@ -180,6 +195,8 @@ chrome.storage.local.get(['targetLang', 'engine', 'aiEndpoint', 'aiModel', 'aiAp
   if (result.targetLang) targetLangSelect.value = result.targetLang;
 
   captureHideSelect.value = String(result.captureHideSec ?? 3);
+
+  fabVisibleToggle.checked = result.fabVisible !== false;
 
   renderEngineOptions();
 

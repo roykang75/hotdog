@@ -267,8 +267,8 @@
   transition: opacity 0.18s ease !important;
 }
 
-/* OTT 사이트에서는 FAB을 표시하지 않음 (단축키·팝업 번역은 유지) */
-.hotdog-fab-container.hotdog-fab-hidden-site {
+/* 팝업 스위치를 껐거나 OTT 사이트일 때 FAB을 표시하지 않음 (단축키·팝업 번역은 유지) */
+.hotdog-fab-container.hotdog-fab-hidden {
   display: none !important;
 }
 

@@ -200,6 +200,11 @@
       clearMemoryCache();
       sendResponse({ success: true });
     }
+    if (message.action === 'setFabVisible') {
+      fabVisible = message.visible !== false;
+      applyFabVisibility();
+      sendResponse({ success: true });
+    }
     if (message.action === 'summarize') {
       const cached = summaryCacheGet(location.href);
       if (cached) {
@@ -1362,6 +1367,17 @@
     return FAB_HIDDEN_HOSTS.some((d) => hostname === d || hostname.endsWith('.' + d));
   }
 
+  // 팝업의 "플로팅 버튼 표시" 스위치 값 (chrome.storage의 fabVisible, 기본 켜짐)
+  let fabVisible = true;
+
+  // FAB은 화면에서만 숨긴다 — 버튼 자체는 남겨 단축키(Alt+Shift+T)와
+  // 팝업 번역은 그대로 동작하게 한다.
+  function applyFabVisibility() {
+    const container = document.querySelector('.hotdog-fab-container');
+    if (!container) return;
+    container.classList.toggle('hotdog-fab-hidden', !fabVisible || isFabHiddenSite());
+  }
+
   function initFab() {
     if (document.querySelector('.hotdog-fab-container')) return;
 
@@ -1527,9 +1543,9 @@
 
     const fabContainer = document.createElement('div');
     fabContainer.className = 'hotdog-fab-container';
-    // OTT 사이트에서는 화면에서만 숨긴다 — 버튼 자체는 남겨 단축키(Alt+Shift+T)와
-    // 팝업 번역은 그대로 동작하게 한다.
-    if (isFabHiddenSite()) fabContainer.classList.add('hotdog-fab-hidden-site');
+    // 저장된 스위치 값을 읽기 전에 잠깐 보였다 사라지지 않도록 숨긴 채로 붙이고,
+    // 값을 읽은 뒤 표시 여부를 정한다.
+    fabContainer.classList.add('hotdog-fab-hidden');
     // agent 자동화(browser-relay)가 이 속성 요소를 수집에서 제외 — 확장의 플로팅
     // 버튼(📸 캡처 등)을 페이지 콘텐츠로 오해해 오클릭하는 것을 막는 협약 (자손 버튼은
     // browser-relay 의 closest() 조상 탐색으로 함께 제외됨).
@@ -1539,9 +1555,11 @@
     fabContainer.appendChild(fabCapture);
     document.body.appendChild(fabContainer);
 
-    // 저장된 위치 복원 (뷰포트 크기 대비 비율로 저장되어 있음)
+    // 저장된 표시 여부·위치 복원 (위치는 뷰포트 크기 대비 비율로 저장되어 있음)
     try {
-      chrome.storage.local.get(['fabBottomRatio', 'fabRightRatio'], (data) => {
+      chrome.storage.local.get(['fabBottomRatio', 'fabRightRatio', 'fabVisible'], (data) => {
+        fabVisible = data.fabVisible !== false;
+        applyFabVisibility();
         if (typeof data.fabBottomRatio === 'number') {
           const bottomPx = data.fabBottomRatio * window.innerHeight;
           fabContainer.style.bottom = Math.max(10, Math.min(window.innerHeight - 50, bottomPx)) + 'px';
