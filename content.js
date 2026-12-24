@@ -21,15 +21,65 @@
     cacheLoaded = true;
   }
 
-  function saveCache() {
-    // 캐시 크기 제한: 오래된 항목 삭제
-    if (transCache.size > CACHE_MAX) {
-      const keys = [...transCache.keys()];
-      for (let i = 0; i < keys.length - CACHE_MAX; i++) transCache.delete(keys[i]);
+  // 팝업의 "캐시 삭제"가 이 탭에 전달될 때마다 증가 — 진행 중이던 저장이
+  // 삭제 직전에 읽은 옛 캐시를 되살리지 않도록 세대를 구분한다.
+  let cacheGen = 0;
+
+  function clearMemoryCache() {
+    cacheGen++;
+    transCache.clear();
+  }
+
+  function readStoredCache() {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get('hotdogCache', (data) => {
+          resolve((!chrome.runtime.lastError && data && data.hotdogCache) || {});
+        });
+      } catch {
+        resolve({});
+      }
+    });
+  }
+
+  // 오래된 항목부터 지워 max개 이하로 맞춘다
+  function trimCache(max) {
+    let over = transCache.size - max;
+    if (over <= 0) return;
+    for (const k of [...transCache.keys()]) {
+      if (over-- <= 0) break;
+      transCache.delete(k);
     }
+  }
+
+  function writeCache(retryOnFail) {
     try {
-      chrome.storage.local.set({ hotdogCache: Object.fromEntries(transCache) });
+      chrome.storage.local.set({ hotdogCache: Object.fromEntries(transCache) }, () => {
+        // 용량 초과 등으로 저장이 실패하면 오래된 절반을 버리고 한 번만 재시도
+        if (chrome.runtime.lastError && retryOnFail) {
+          trimCache(Math.floor(transCache.size / 2));
+          writeCache(false);
+        }
+      });
     } catch {}
+  }
+
+  async function saveCache() {
+    // 탭마다 메모리 캐시가 따로 있으므로, 통째로 덮어쓰면 다른 탭이 저장한 항목이 사라진다.
+    // 저장 직전에 저장소를 다시 읽어 이 탭에 없는 항목을 (오래된 쪽으로) 병합한다.
+    const gen = cacheGen;
+    const stored = await readStoredCache();
+    if (gen === cacheGen) {
+      const mine = [...transCache];
+      transCache.clear();
+      for (const [k, v] of Object.entries(stored)) transCache.set(k, v);
+      for (const [k, v] of mine) {
+        transCache.delete(k);
+        transCache.set(k, v);
+      }
+    }
+    trimCache(CACHE_MAX);
+    writeCache(true);
   }
 
   function stringHash(str) {
@@ -134,7 +184,7 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.action === 'translate') {
       handleTranslate(message.targetLang, message.engine, message.aiConfig)
-        .then((result) => sendResponse({ success: true, count: result.count, subtitleCount: result.subtitleCount }))
+        .then((result) => sendResponse({ success: true, count: result.count, subtitleCount: result.subtitleCount, busy: !!result.busy }))
         .catch((err) => {
           // 팝업이 닫혀 있어도 실패 원인이 보이도록 페이지에 토스트로 표시
           showErrorToast('번역 실패: ' + (err.message || '알 수 없는 오류'));
@@ -144,6 +194,10 @@
     }
     if (message.action === 'remove') {
       removeTranslations();
+      sendResponse({ success: true });
+    }
+    if (message.action === 'clearCache') {
+      clearMemoryCache();
       sendResponse({ success: true });
     }
     if (message.action === 'summarize') {
@@ -639,6 +693,7 @@
     isTranslating = true;
     try {
     removeTranslations();
+    syncFabUi();
     await loadCache();
 
     const elements = getTranslatableElements();
@@ -718,9 +773,12 @@
       showErrorToast('번역된 내용이 없습니다. 번역 요청이 실패했거나 이미 대상 언어일 수 있습니다.');
     }
 
+    // 팝업·단축키·FAB 어느 경로로 번역했든 FAB이 "번역됨" 상태를 알도록 여기서 기록
+    fabTranslated = true;
     return { count: translatedCount, subtitleCount: 0 };
     } finally {
       isTranslating = false;
+      syncFabUi();
     }
   }
 
@@ -775,6 +833,19 @@
       translationHidden = false;
       document.body.classList.remove('hotdog-hide-translation');
     }
+    fabTranslated = false;
+    syncFabUi();
+  }
+
+  // FAB의 모양·툴팁을 실제 상태(isTranslating / fabTranslated)에 맞춘다.
+  // 상태를 바꾸는 곳이 FAB 클릭만이 아니라 팝업 메시지·단축키도 있으므로 한 곳에서 그린다.
+  function syncFabUi() {
+    if (!fabButton) return;
+    fabButton.classList.toggle('hotdog-fab--loading', isTranslating);
+    fabButton.classList.toggle('hotdog-fab--active', fabTranslated && !isTranslating);
+    fabButton.title = isTranslating
+      ? '번역 중...'
+      : (fabTranslated ? '번역 제거 (Alt+Shift+T)' : '번역 (Alt+Shift+T)');
   }
 
   // ===== YouTube 자막 모듈 =====
@@ -1278,35 +1349,24 @@
       // 번역이 진행 중이면 클릭 무시 (완료 전 재클릭 시 중복 번역 방지)
       if (isTranslating) return;
 
+      // 상태 표시(로딩/활성/툴팁)는 handleTranslate·removeTranslations가 syncFabUi로 갱신한다
       if (fabTranslated) {
         removeTranslations();
-        fabTranslated = false;
-        fab.classList.remove('hotdog-fab--active');
-        fab.title = '번역';
         return;
       }
-
-      fab.classList.add('hotdog-fab--loading');
-      fab.title = '번역 중...';
 
       try {
         const settings = await getStoredSettings();
         const targetLang = settings.targetLang || 'ko';
         const { engine, aiConfig } = parseEngine(settings);
 
-        const result = await handleTranslate(targetLang, engine, aiConfig);
-        if (!result.busy) {
-          fabTranslated = true;
-          fab.classList.add('hotdog-fab--active');
-          fab.title = '번역 제거';
-        }
+        await handleTranslate(targetLang, engine, aiConfig);
       } catch (err) {
         // title만 바꾸면 원인이 보이지 않으므로 팝업 경로와 동일하게 토스트로 표시
         showErrorToast('번역 실패: ' + (err.message || '알 수 없는 오류'));
         fab.title = err.message || '번역 실패';
-        setTimeout(() => { fab.title = '번역'; }, 3000);
+        setTimeout(() => { if (!isTranslating && !fabTranslated) syncFabUi(); }, 3000);
       }
-      fab.classList.remove('hotdog-fab--loading');
     });
 
     // summaryCache는 모듈 스코프에서 선언됨

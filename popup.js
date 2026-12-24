@@ -52,6 +52,14 @@ manageBtn.addEventListener('click', () => {
 
 document.getElementById('clearCacheBtn').addEventListener('click', () => {
   chrome.storage.local.remove('hotdogCache', () => {
+    // 열려 있는 탭의 메모리 캐시도 비운다 — 그대로 두면 그 탭의 다음 번역이
+    // 옛 캐시를 저장소에 다시 써서 삭제가 되돌려진다.
+    chrome.tabs.query({}, (tabs) => {
+      for (const tab of tabs || []) {
+        if (tab.id == null) continue;
+        chrome.tabs.sendMessage(tab.id, { action: 'clearCache' }, () => void chrome.runtime.lastError);
+      }
+    });
     settingsStatus.textContent = '번역 캐시가 삭제되었습니다.';
     settingsStatus.className = 'status success';
   });
@@ -455,6 +463,8 @@ translateBtn.addEventListener('click', async () => {
     chrome.tabs.sendMessage(tab.id, msg, (response) => {
       if (chrome.runtime.lastError) {
         setStatus('페이지에 접근할 수 없습니다.', 'error');
+      } else if (response?.busy) {
+        setStatus('이미 번역이 진행 중입니다.', '');
       } else if (response?.success) {
         const parts = [];
         if (response.count > 0) parts.push(`${response.count}개 블록`);
