@@ -21,12 +21,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // 혼합 콘텐츠로 차단되므로, 확장 서비스워커가 대신 호출한다.
   if (message.action === 'aiChat') {
     const endpoint = String(message.endpoint || '').replace(/\/+$/, '');
+    // API Key가 없는 로컬 서버(Ollama/LM Studio 등)에는 Authorization 헤더를 보내지 않는다
+    const headers = { 'Content-Type': 'application/json' };
+    if (message.apiKey) headers['Authorization'] = `Bearer ${message.apiKey}`;
     fetch(`${endpoint}/chat/completions`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${message.apiKey}`,
-      },
+      headers,
       body: JSON.stringify({ model: message.model, messages: message.messages }),
     })
       .then(async (res) => {

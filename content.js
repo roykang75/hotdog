@@ -99,6 +99,35 @@
     '.main-content'
   ].join(',');
 
+  // 요약용 수집 중에는 이미 번역문이 붙은 요소도 대상에 포함한다.
+  // (번역 중복 방지용 "이미 번역됨" 건너뛰기가 요약 본문까지 비워 버리는 것을 막는다)
+  let includeTranslated = false;
+  function alreadyTranslated(el) {
+    return !includeTranslated && !!el.querySelector('.hotdog-translation');
+  }
+
+  // 요소의 원문만 추출 — 내부에 삽입된 번역문/로딩 표시는 제외
+  function getOriginalText(el) {
+    if (!el.querySelector('.hotdog-translation, .hotdog-loading')) return el.textContent.trim();
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll('.hotdog-translation, .hotdog-loading').forEach((n) => n.remove());
+    return clone.textContent.trim();
+  }
+
+  const SUMMARY_MAX_CHARS = 12000;
+  function collectSummaryText() {
+    includeTranslated = true;
+    let elements;
+    try {
+      elements = getTranslatableElements();
+    } finally {
+      includeTranslated = false;
+    }
+    let text = elements.map(getOriginalText).filter(Boolean).join('\n\n');
+    if (text.length > SUMMARY_MAX_CHARS) text = text.slice(0, SUMMARY_MAX_CHARS) + '\n\n...[내용 축약됨]';
+    return text;
+  }
+
   // hasBlockChild 검사용 - 중첩된 블록 요소 감지 (UL/OL 래퍼 내부 LI 등)
   const BLOCK_DESCENDANT_SELECTOR = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,td,th,dt,dd,summary,caption';
 
@@ -133,11 +162,7 @@
       sendResponse({ success: true });
     }
     if (message.action === 'getSummaryText') {
-      const elements = getTranslatableElements();
-      const MAX_CHARS = 12000;
-      let text = elements.map(el => el.textContent.trim()).filter(Boolean).join('\n\n');
-      if (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS) + '\n\n...[내용 축약됨]';
-      sendResponse({ success: true, text });
+      sendResponse({ success: true, text: collectSummaryText() });
     }
   });
 
@@ -209,7 +234,7 @@
           if (node.querySelector(descSelector)) return NodeFilter.FILTER_SKIP;
 
           // 이미 번역된 요소 건너뛰기
-          if (node.querySelector('.hotdog-translation')) return NodeFilter.FILTER_SKIP;
+          if (alreadyTranslated(node)) return NodeFilter.FILTER_SKIP;
 
           return NodeFilter.FILTER_ACCEPT;
         }
@@ -244,7 +269,7 @@
     for (const selector of GMAIL_SELECTORS) {
       for (const el of document.querySelectorAll(selector)) {
         if (seen.has(el)) continue;
-        if (el.querySelector('.hotdog-translation')) continue;
+        if (alreadyTranslated(el)) continue;
         const text = el.textContent.trim();
         if (text.length < 2) continue;
 
@@ -254,7 +279,14 @@
         } else if (el.matches('h2.hP') || el.matches('.ha h2')) {
           // Gmail 제목은 overflow:hidden으로 자식이 잘릴 수 있으므로
           // 래퍼 div를 형제로 삽입하고 래퍼를 번역 대상으로 등록
-          if (el.nextElementSibling && el.nextElementSibling.classList.contains('hotdog-gmail-subject-wrap')) continue;
+          const existingWrap = el.nextElementSibling;
+          if (existingWrap && existingWrap.classList.contains('hotdog-gmail-subject-wrap')) {
+            if (includeTranslated && !seen.has(existingWrap)) {
+              seen.add(existingWrap);
+              elements.push(existingWrap);
+            }
+            continue;
+          }
           const wrap = document.createElement('div');
           wrap.className = 'hotdog-gmail-subject-wrap';
           const hiddenText = document.createElement('span');
@@ -290,7 +322,7 @@
           );
           if (hasBlockChild) return NodeFilter.FILTER_SKIP;
 
-          if (node.querySelector('.hotdog-translation')) return NodeFilter.FILTER_SKIP;
+          if (alreadyTranslated(node)) return NodeFilter.FILTER_SKIP;
 
           return NodeFilter.FILTER_ACCEPT;
         }
@@ -317,7 +349,7 @@
     for (const selector of YT_SELECTORS) {
       for (const el of document.querySelectorAll(selector)) {
         if (seen.has(el)) continue;
-        if (el.querySelector('.hotdog-translation')) continue;
+        if (alreadyTranslated(el)) continue;
         const text = el.textContent.trim();
         if (text.length < 2) continue;
         seen.add(el);
@@ -351,7 +383,7 @@
       const text = el.textContent.trim();
       const minLen = HEADING_TAGS.has(el.tagName) ? 2 : 20;
       if (text.length < minLen) continue;
-      if (el.querySelector('.hotdog-translation')) continue;
+      if (alreadyTranslated(el)) continue;
       seen.add(el);
       elements.push(el);
     }
@@ -613,8 +645,9 @@
     const engineKey = engine === 'ai' && aiConfig ? `ai:${aiConfig.model}` : engine;
 
     const useAI = engine === 'ai' && aiConfig;
-    if (useAI && (!aiConfig.endpoint || !aiConfig.model || !aiConfig.apiKey)) {
-      throw new Error('AI 설정(Endpoint, Model, API Key)을 모두 입력해주세요.');
+    // API Key는 선택 — Ollama/LM Studio 같은 로컬 서버는 키 없이 동작한다
+    if (useAI && (!aiConfig.endpoint || !aiConfig.model)) {
+      throw new Error('AI 설정(Endpoint, Model)을 입력해주세요.');
     }
 
     let translatedCount = 0;
@@ -1268,6 +1301,8 @@
           fab.title = '번역 제거';
         }
       } catch (err) {
+        // title만 바꾸면 원인이 보이지 않으므로 팝업 경로와 동일하게 토스트로 표시
+        showErrorToast('번역 실패: ' + (err.message || '알 수 없는 오류'));
         fab.title = err.message || '번역 실패';
         setTimeout(() => { fab.title = '번역'; }, 3000);
       }
@@ -1305,10 +1340,7 @@
       fabSummary.title = '요약 중...';
 
       try {
-        const elements = getTranslatableElements();
-        const MAX_CHARS = 12000;
-        let text = elements.map(el => el.textContent.trim()).filter(Boolean).join('\n\n');
-        if (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS) + '\n\n...[내용 축약됨]';
+        const text = collectSummaryText();
 
         if (text.trim().length < 10) throw new Error('요약할 텍스트가 부족합니다.');
 
@@ -1559,7 +1591,7 @@
 
     let translated = '';
     if (engine === 'ai' && aiConfig) {
-      if (!aiConfig.endpoint || !aiConfig.model || !aiConfig.apiKey) {
+      if (!aiConfig.endpoint || !aiConfig.model) {
         throw new Error('AI 설정이 완료되지 않았습니다.');
       }
       const results = await translateTextWithAI([text], targetLang, aiConfig);
