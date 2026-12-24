@@ -267,6 +267,11 @@
   transition: opacity 0.18s ease !important;
 }
 
+/* OTT 사이트에서는 FAB을 표시하지 않음 (단축키·팝업 번역은 유지) */
+.hotdog-fab-container.hotdog-fab-hidden-site {
+  display: none !important;
+}
+
 /* 요약 슬라이드 카드 */
 .hotdog-summary-card {
   position: fixed;

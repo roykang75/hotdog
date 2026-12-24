@@ -1350,6 +1350,18 @@
     }, durationMs);
   }
 
+  // 영상 감상을 가리지 않도록 FAB을 숨기는 OTT 사이트 (하위 도메인 포함).
+  // YouTube는 자막 번역 기능이 있어 제외하지 않는다.
+  const FAB_HIDDEN_HOSTS = [
+    'netflix.com', 'tving.com', 'disneyplus.com', 'wavve.com',
+    'coupangplay.com', 'watcha.com', 'laftel.net',
+    'primevideo.com', 'tv.apple.com', 'max.com', 'hulu.com',
+  ];
+
+  function isFabHiddenSite(hostname = location.hostname) {
+    return FAB_HIDDEN_HOSTS.some((d) => hostname === d || hostname.endsWith('.' + d));
+  }
+
   function initFab() {
     if (document.querySelector('.hotdog-fab-container')) return;
 
@@ -1515,6 +1527,9 @@
 
     const fabContainer = document.createElement('div');
     fabContainer.className = 'hotdog-fab-container';
+    // OTT 사이트에서는 화면에서만 숨긴다 — 버튼 자체는 남겨 단축키(Alt+Shift+T)와
+    // 팝업 번역은 그대로 동작하게 한다.
+    if (isFabHiddenSite()) fabContainer.classList.add('hotdog-fab-hidden-site');
     // agent 자동화(browser-relay)가 이 속성 요소를 수집에서 제외 — 확장의 플로팅
     // 버튼(📸 캡처 등)을 페이지 콘텐츠로 오해해 오클릭하는 것을 막는 협약 (자손 버튼은
     // browser-relay 의 closest() 조상 탐색으로 함께 제외됨).
