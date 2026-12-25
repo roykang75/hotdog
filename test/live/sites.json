@@ -1,0 +1,12 @@
+[
+  {"name": "wikipedia-en", "url": "https://en.wikipedia.org/wiki/Hot_dog", "minBlocks": 20},
+  {"name": "github-repo", "url": "https://github.com/microsoft/playwright", "minBlocks": 5},
+  {"name": "mdn", "url": "https://developer.mozilla.org/en-US/docs/Web/API/MutationObserver", "minBlocks": 5},
+  {"name": "bbc-news", "url": "https://www.bbc.com/news", "minBlocks": 10},
+  {"name": "hacker-news", "url": "https://news.ycombinator.com/", "minBlocks": 10},
+  {"name": "guardian", "url": "https://www.theguardian.com/international", "minBlocks": 10},
+  {"name": "python-docs", "url": "https://docs.python.org/3/tutorial/introduction.html", "minBlocks": 10},
+  {"name": "wikipedia-ja", "url": "https://ja.wikipedia.org/wiki/%E3%83%9B%E3%83%83%E3%83%88%E3%83%89%E3%83%83%E3%82%B0", "minBlocks": 10},
+  {"name": "wikipedia-zh", "url": "https://zh.wikipedia.org/wiki/%E7%86%B1%E7%8B%97", "minBlocks": 10},
+  {"name": "youtube-watch", "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw", "minBlocks": 1, "youtube": true}
+]
