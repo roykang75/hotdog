@@ -21,13 +21,6 @@ const settingsBtn = document.getElementById('settingsBtn');
 const settingsStatus = document.getElementById('settingsStatus');
 const fabVisibleToggle = document.getElementById('fabVisible');
 
-const LANG_NAMES = {
-  ko: 'Korean', en: 'English', ja: 'Japanese',
-  'zh-CN': 'Simplified Chinese', 'zh-TW': 'Traditional Chinese',
-  es: 'Spanish', fr: 'French', de: 'German',
-  pt: 'Portuguese', vi: 'Vietnamese', th: 'Thai', ru: 'Russian',
-};
-
 let aiServers = [];
 let editingServerId = null;
 
@@ -80,6 +73,33 @@ fabVisibleToggle.addEventListener('change', () => {
   broadcastToTabs({ action: 'setFabVisible', visible });
 });
 
+// 활성 탭의 content script에 요청을 보낸다.
+// 번역·요약은 팝업이 직접 하지 않고 "무엇을 할지"만 보낸다 — 실행은 FAB을 눌렀을 때와 같은
+// content script 경로가 맡는다. (AI 서버 주소·키는 background가 쓰므로 여기서 넘기지 않는다)
+//   inject: 탭에 content script가 없으면 주입한 뒤 다시 보낼지 여부
+async function sendToActiveTab(message, { inject = true } = {}) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) throw new Error('페이지에 접근할 수 없습니다.');
+  try {
+    return await chrome.tabs.sendMessage(tab.id, message);
+  } catch (err) {
+    // "받는 쪽 없음"(확장 설치/갱신 전에 열려 있던 탭)일 때만 주입 후 다시 보낸다.
+    // 응답을 기다리던 중 탭이 이동해 채널이 닫힌 경우까지 재전송하면,
+    // 사용자가 누르지 않은 새 페이지에서 번역·요약이 한 번 더 실행된다.
+    const noReceiver = /Receiving end does not exist/i.test(err?.message || '');
+    if (!inject || !noReceiver) throw new Error('페이지에 접근할 수 없습니다.');
+    // 매니페스트에 선언된 것과 같은 파일을 같은 순서로 주입한다.
+    const [declared] = chrome.runtime.getManifest().content_scripts;
+    try {
+      await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: declared.css });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: declared.js });
+      return await chrome.tabs.sendMessage(tab.id, message);
+    } catch {
+      throw new Error('페이지에 접근할 수 없습니다.');
+    }
+  }
+}
+
 // --- 요약 기능 ---
 
 function updateSummarizeBtn() {
@@ -92,77 +112,16 @@ summarizeBtn.addEventListener('click', async () => {
   const engine = engineSelect.value;
   if (!engine.startsWith('ai:')) return;
 
-  const serverId = engine.slice(3);
-  const server = aiServers.find(s => s.id === serverId);
-  if (!server) return;
-
   summarizeBtn.disabled = true;
   summarizeBtn.textContent = '요약 중...';
   setStatus('페이지를 요약하고 있습니다...', '');
 
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-
-    await chrome.scripting.insertCSS({ target: { tabId: tab.id }, files: ['content.css'] }).catch(() => {});
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] }).catch(() => {});
-
-    // content.js의 캐시 확인
-    const cacheResult = await new Promise((resolve) => {
-      chrome.tabs.sendMessage(tab.id, { action: 'summarize' }, (res) => resolve(res));
-    });
-
-    if (cacheResult?.cached) {
-      setStatus('요약 완료 (캐시)', 'success');
-      summarizeBtn.textContent = '요약';
-      updateSummarizeBtn();
-      return;
-    }
-
-    // 캐시 없으면 AI 호출
-    const pageText = await new Promise((resolve, reject) => {
-      chrome.tabs.sendMessage(tab.id, { action: 'getSummaryText' }, (res) => {
-        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-        else if (res?.success) resolve(res.text);
-        else reject(new Error('텍스트 수집 실패'));
-      });
-    });
-
-    if (!pageText || pageText.trim().length < 10) throw new Error('요약할 텍스트가 부족합니다.');
-
-    const targetLang = targetLangSelect.value;
-    const langName = LANG_NAMES[targetLang] || targetLang;
-    const aiConfig = { endpoint: server.endpoint.replace(/\/+$/, ''), model: server.model, apiKey: server.apiKey };
-
-    // 혼합 콘텐츠/CORS 우회를 위해 background 서비스워커 경유로 호출
-    const resp = await new Promise((resolve, reject) => {
-      chrome.runtime.sendMessage({
-        action: 'aiChat',
-        endpoint: aiConfig.endpoint,
-        model: aiConfig.model,
-        apiKey: aiConfig.apiKey,
-        messages: [
-          { role: 'system', content: `You are a summarizer. Summarize the following page content concisely in ${langName}. Format your response in markdown: use "- " for bullet points, "**bold**" for emphasis, and "## " for section headers if needed. Be specific, not generic.` },
-          { role: 'user', content: pageText },
-        ],
-      }, (r) => {
-        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-        else resolve(r);
-      });
-    });
-
-    if (!resp?.success) {
-      const redacted = String(resp?.error || '알 수 없는 오류').slice(0, 200).replace(
-        /sk-[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]+|gh[pous]_[A-Za-z0-9_]+|Bearer\s+\S+/gi,
-        '[REDACTED]'
-      );
-      throw new Error(resp?.status ? `AI API error: ${resp.status} ${redacted}` : `AI 요청 실패: ${redacted}`);
-    }
-
-    const summary = resp.content || '요약 결과 없음';
-
-    // content.js의 슬라이드 카드로 표시 + 캐시 저장
-    chrome.tabs.sendMessage(tab.id, { action: 'showSummaryCard', text: summary });
-    setStatus('요약 완료', 'success');
+    // 결과는 페이지의 요약 카드로 표시된다 (팝업이 닫혀도 계속 진행)
+    const res = await sendToActiveTab({ action: 'summarize', targetLang: targetLangSelect.value, engine });
+    if (!res?.success) throw new Error(res?.error || '요약에 실패했습니다.');
+    if (res.busy) setStatus('이미 요약이 진행 중입니다.', '');
+    else setStatus(res.cached ? '요약 완료 (캐시)' : '요약 완료', 'success');
   } catch (err) {
     setStatus(err.message, 'error');
   } finally {
@@ -442,59 +401,26 @@ function deleteServer(id) {
 // --- 번역 ---
 
 translateBtn.addEventListener('click', async () => {
-  const targetLang = targetLangSelect.value;
-  const engine = engineSelect.value;
-
   translateBtn.disabled = true;
   translateBtn.textContent = '번역 중...';
   setStatus('페이지를 번역하고 있습니다...', '');
 
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-
-    await chrome.scripting.insertCSS({
-      target: { tabId: tab.id },
-      files: ['content.css']
-    }).catch(() => {});
-
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ['content.js']
-    }).catch(() => {});
-
-    const msg = { action: 'translate', targetLang, engine };
-
-    if (engine.startsWith('ai:')) {
-      const serverId = engine.slice(3);
-      const server = aiServers.find((s) => s.id === serverId);
-      if (server) {
-        msg.engine = 'ai';
-        msg.aiConfig = {
-          endpoint: server.endpoint.replace(/\/+$/, ''),
-          model: server.model,
-          apiKey: server.apiKey,
-        };
-      }
-    }
-
-    chrome.tabs.sendMessage(tab.id, msg, (response) => {
-      if (chrome.runtime.lastError) {
-        setStatus('페이지에 접근할 수 없습니다.', 'error');
-      } else if (response?.busy) {
-        setStatus('이미 번역이 진행 중입니다.', '');
-      } else if (response?.success) {
-        const parts = [];
-        if (response.count > 0) parts.push(`${response.count}개 블록`);
-        if (response.subtitleCount > 0) parts.push(`${response.subtitleCount}개 자막`);
-        setStatus(parts.length > 0 ? `번역 완료! (${parts.join(', ')})` : '번역 완료!', 'success');
-      } else {
-        setStatus(response?.error || '번역에 실패했습니다.', 'error');
-      }
-      translateBtn.disabled = false;
-      translateBtn.textContent = '번역';
+    const response = await sendToActiveTab({
+      action: 'translate',
+      targetLang: targetLangSelect.value,
+      engine: engineSelect.value,
     });
+    if (response?.busy) {
+      setStatus('이미 번역이 진행 중입니다.', '');
+    } else if (response?.success) {
+      setStatus(response.count > 0 ? `번역 완료! (${response.count}개 블록)` : '번역 완료!', 'success');
+    } else {
+      setStatus(response?.error || '번역에 실패했습니다.', 'error');
+    }
   } catch (err) {
-    setStatus('오류가 발생했습니다.', 'error');
+    setStatus(err.message || '오류가 발생했습니다.', 'error');
+  } finally {
     translateBtn.disabled = false;
     translateBtn.textContent = '번역';
   }
@@ -504,14 +430,11 @@ translateBtn.addEventListener('click', async () => {
 
 removeBtn.addEventListener('click', async () => {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    chrome.tabs.sendMessage(tab.id, { action: 'remove' }, (response) => {
-      if (response?.success) {
-        setStatus('번역이 제거되었습니다.', '');
-      }
-    });
-  } catch (err) {
-    // ignore
+    // 제거는 content script가 있을 때만 의미가 있으므로 주입하지 않는다
+    const response = await sendToActiveTab({ action: 'remove' }, { inject: false });
+    if (response?.success) setStatus('번역이 제거되었습니다.', '');
+  } catch {
+    // 접근할 수 없는 페이지 — 제거할 번역도 없다
   }
 });
 

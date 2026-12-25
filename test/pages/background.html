@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>hotdog test — background.js</title>
+<script src="/test/lib/harness.js"></script>
+<script>
+  // background.js가 쓰는 API만 흉내 낸다. fetch도 가짜로 바꿔 실제 네트워크로 나가지 않게 한다.
+  const B = { store: {}, listener: null, calls: [], respond: null };
+  window.chrome = {
+    runtime: { onMessage: { addListener: (fn) => { B.listener = fn; } } },
+    storage: { local: { get: async (key) => ({ [key]: B.store[key] }) } },
+  };
+  const realFetch = window.fetch;
+  window.fetch = async (url, options) => {
+    B.calls.push({ url: String(url), options });
+    return B.respond(String(url), options);
+  };
+  // content script가 보내는 메시지를 흉내 낸다. 처리 대상이 아니면 undefined.
+  B.send = (message) => {
+    let returned;
+    const p = new Promise((resolve) => { returned = B.listener(message, null, resolve); });
+    return returned === true ? p : Promise.resolve(undefined);
+  };
+</script>
+<script src="/background.js"></script>
+</head>
+<body>
+<script>
+(async () => {
+  const ok = (json) => ({ ok: true, status: 200, json: async () => json, text: async () => JSON.stringify(json) });
+  const chatOk = () => ok({ choices: [{ message: { content: '안녕' } }] });
+  const SERVERS = [
+    { id: 'keyed', endpoint: 'https://api.example.com/v1/', model: 'gpt-x', apiKey: 'sk-abc123' },
+    { id: 'local', endpoint: 'http://localhost:1234/v1', model: 'llama', apiKey: '' },
+    { id: 'broken', endpoint: '', model: '', apiKey: '' },
+  ];
+  const reset = () => { B.calls.length = 0; B.store.aiServers = SERVERS; B.respond = chatOk; };
+
+  test('aiChat: 서버 id로 저장소에서 주소·모델·키를 읽어 호출한다', async () => {
+    reset();
+    const r = await B.send({ action: 'aiChat', serverId: 'keyed', messages: [{ role: 'user', content: 'hi' }] });
+    assertEqual(r, { success: true, content: '안녕' });
+    const call = B.calls[0];
+    assertEqual(call.url, 'https://api.example.com/v1/chat/completions', '끝의 / 정리');
+    assertEqual(call.options.headers.Authorization, 'Bearer sk-abc123');
+    assertEqual(JSON.parse(call.options.body), { model: 'gpt-x', messages: [{ role: 'user', content: 'hi' }] });
+  });
+
+  test('aiServerInfo: 모델명만 돌려주고 주소·키는 돌려주지 않는다', async () => {
+    reset();
+    assertEqual(await B.send({ action: 'aiServerInfo', serverId: 'keyed' }), { success: true, model: 'gpt-x' });
+    assertEqual(await B.send({ action: 'aiServerInfo', serverId: 'nope' }), { success: false });
+    assertEqual(B.calls.length, 0, '네트워크 요청 없음');
+  });
+
+  test('aiChat: 키가 없으면 Authorization 헤더를 보내지 않는다', async () => {
+    reset();
+    const r = await B.send({ action: 'aiChat', serverId: 'local', messages: [] });
+    assertEqual(r.success, true);
+    assertEqual(Object.keys(B.calls[0].options.headers), ['Content-Type']);
+  });
+
+  test('aiChat: 메시지에 주소·키를 실어 보내도 무시한다 (저장된 서버만 호출)', async () => {
+    reset();
+    await B.send({ action: 'aiChat', serverId: 'local', endpoint: 'https://evil.example', apiKey: 'x', messages: [] });
+    assertEqual(B.calls[0].url, 'http://localhost:1234/v1/chat/completions');
+    const missing = await B.send({ action: 'aiChat', endpoint: 'https://evil.example', messages: [] });
+    assertEqual(missing.success, false);
+    assertEqual(B.calls.length, 1, '서버 id가 없으면 요청하지 않음');
+  });
+
+  test('aiChat: 설정이 덜 된 서버는 요청 없이 안내한다', async () => {
+    reset();
+    const r = await B.send({ action: 'aiChat', serverId: 'broken', messages: [] });
+    assertEqual(r, { success: false, error: 'AI 설정(Endpoint, Model)을 입력해주세요.' });
+    assertEqual(B.calls.length, 0);
+  });
+
+  test('aiChat: 에러 본문의 토큰은 가려서 돌려준다', async () => {
+    reset();
+    B.respond = async () => ({ ok: false, status: 401, text: async () => 'Incorrect API key provided: sk-abc123' });
+    const r = await B.send({ action: 'aiChat', serverId: 'keyed', messages: [] });
+    assertEqual(r, { success: false, error: 'AI API error: 401 Incorrect API key provided: [REDACTED]' });
+  });
+
+  test('aiChat: 네트워크 오류는 실패 응답으로 바꾼다', async () => {
+    reset();
+    B.respond = async () => { throw new Error('Failed to fetch'); };
+    assertEqual(await B.send({ action: 'aiChat', serverId: 'local', messages: [] }), { success: false, error: 'Failed to fetch' });
+  });
+
+  test('googleTranslate: 조각들을 이어 붙인다', async () => {
+    reset();
+    B.respond = async () => ok([[['안녕 ', 'Hello '], ['세계', 'world']]]);
+    const r = await B.send({ action: 'googleTranslate', text: 'Hello world & more', targetLang: 'ko' });
+    assertEqual(r, { success: true, translated: '안녕 세계' });
+    assert(B.calls[0].url.includes('tl=ko') && B.calls[0].url.includes('q=Hello%20world%20%26%20more'), B.calls[0].url);
+  });
+
+  test('googleTranslate: 예상 밖 응답은 실패로 처리한다', async () => {
+    reset();
+    B.respond = async () => ok({ error: 'rate limited' });
+    assertEqual((await B.send({ action: 'googleTranslate', text: 'a', targetLang: 'ko' })).success, false);
+  });
+
+  test('모르는 action은 처리하지 않는다', async () => {
+    assertEqual(await B.send({ action: 'translate' }), undefined);
+  });
+
+  await runTests();
+})();
+</script>
+</body>
+</html>

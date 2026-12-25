@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>hotdog test — YouTube 자막</title>
+<script src="/test/lib/harness.js"></script>
+<script src="/test/lib/chrome-stub.js"></script>
+</head>
+<body>
+<!-- 이 페이지는 반드시 http://youtube.com.localhost:<port>/watch?v=test 로 연다 (호스트·경로로 YouTube를 판별) -->
+<div class="html5-video-player"><video id="v"></video><div class="ytp-right-controls"></div></div>
+<script>
+(async () => {
+  const T = window.__test;
+  T.delayMs = 20;
+  const TOTAL = 200;
+
+  // 가짜 플레이어: 재생 위치는 window.__t(초)로 조종한다
+  window.__t = 0;
+  const video = document.getElementById('v');
+  Object.defineProperty(video, 'currentTime', { get: () => window.__t });
+  const tick = () => video.dispatchEvent(new Event('timeupdate'));
+
+  // MAIN world(youtube-main.js) 대역: 15초 간격 자막 200줄
+  document.addEventListener('hotdog-fetch-subs', () => {
+    const subs = Array.from({ length: TOTAL }, (_, i) => ({ startMs: i * 15000, endMs: i * 15000 + 3000, text: 'line ' + i }));
+    document.dispatchEvent(new CustomEvent('hotdog-subs-result', { detail: JSON.stringify(subs) }));
+  });
+
+  const H = await loadContentScripts();
+  const btn = () => document.querySelector('.hotdog-yt-btn');
+  const overlay = () => document.querySelector('.hotdog-subtitle-overlay');
+  const shown = () => document.querySelector('.hotdog-subtitle-text')?.textContent || null;
+  const isOn = () => btn().classList.contains('hotdog-yt-btn--active');
+  const turnOn = async () => { btn().click(); await waitFor(isOn, '자막 켜짐'); };
+  const turnOff = () => { if (isOn()) btn().click(); };
+  const seek = (index) => { window.__t = index * 15 + 1; };
+
+  test('전제: YouTube 영상 페이지로 인식되고 버튼이 생긴다', async () => {
+    assert(H.isYouTubeWatch(), 'youtube.com.localhost/watch 로 열어야 함: ' + location.href);
+    await waitFor(btn, '🌭 버튼', 3000);
+  });
+
+  test('현재 재생 위치부터 번역하고 동시 요청은 5개 이하', async () => {
+    seek(100);
+    T.failOnce.add('line 101');
+    await turnOn();
+    await waitFor(() => T.google().length >= 3, '첫 요청');
+    assertEqual(T.google().slice(0, 3).map((m) => m.text), ['line 100', 'line 101', 'line 102']);
+    // timeupdate 없이도(일시정지) 번역이 도착하면 화면이 바뀐다
+    await waitFor(() => shown() === '번역:line 100', '일시정지 중 갱신');
+    assert(T.maxInflight <= 5, '동시 요청 ' + T.maxInflight);
+  });
+
+  test('끄면 남은 번역 요청을 보내지 않는다', async () => {
+    turnOff();
+    assert(!overlay(), '오버레이 제거');
+    await wait(700); // 이미 보낸 요청과 그 재시도가 끝날 시간
+    const atStop = T.google().length;
+    await wait(400);
+    assertEqual(T.google().length, atStop, '끈 뒤 추가 요청 없음');
+    assert(atStop < TOTAL, `전체(${TOTAL})를 다 보내기 전에 멈춤: ${atStop}`);
+  });
+
+  test('다시 켜면 받은 줄은 캐시에서 쓰고, 실패했던 줄은 재시도된다', async () => {
+    const seen = new Set(T.google().map((m) => m.text));
+    const before = T.google().length;
+    await turnOn();
+    await waitFor(() => new Set(T.google().map((m) => m.text)).size === TOTAL, '전체 번역', 8000);
+    await wait(100);
+    const again = T.google().slice(before).map((m) => m.text);
+    assertEqual(again.filter((t) => seen.has(t) && t !== 'line 101').length, 0, '이미 번역한 줄 재요청 없음');
+    seek(101); tick();
+    assertEqual(shown(), '번역:line 101', '실패했던 줄도 번역됨');
+  });
+
+  test('탐색하면 새 위치의 자막이 표시된다', async () => {
+    seek(5); tick();
+    assertEqual(shown(), '번역:line 5');
+    window.__t = 5 * 15 + 10; tick(); // 자막 사이 구간
+    assertEqual(shown(), null);
+  });
+
+  test('페이지 번역 제거는 자막 오버레이를 끄지 않는다', async () => {
+    await T.send({ action: 'remove' });
+    assert(overlay(), '오버레이 유지');
+    assert(isOn(), '버튼 활성 유지');
+  });
+
+  test('다른 영상으로 이동하면 오버레이를 끄고 버튼을 새로 만든다', async () => {
+    document.dispatchEvent(new Event('yt-navigate-finish'));
+    assert(!overlay(), '오버레이 제거');
+    await waitFor(() => btn() && !isOn(), '새 버튼(비활성)', 3000);
+    assertEqual(document.querySelectorAll('.hotdog-yt-btn').length, 1, '버튼 중복 없음');
+  });
+
+  test('AI 엔진: 서버 id만 넘기고, 끄면 남은 배치를 보내지 않는다', async () => {
+    T.store.engine = 'ai:s1';
+    T.store.aiServers = [{ id: 's1', name: 'local', endpoint: 'http://localhost:1234/v1', model: 'm1', apiKey: 'sk-secret' }];
+    T.delayMs = 60;
+    seek(150);
+    await turnOn();
+    await waitFor(() => T.ai().length >= 1, 'AI 요청');
+    assertEqual(T.ai()[0].messages[1].content.split('\n')[0], '[0] line 150', '재생 위치부터');
+    assert(!JSON.stringify(T.ai()).includes('sk-secret'), 'API 키가 메시지에 실리면 안 됨');
+    await waitFor(() => shown() === 'AI:line 150', 'AI 번역 표시');
+    turnOff();
+    await wait(150);
+    const atStop = T.ai().length;
+    await wait(400);
+    assertEqual(T.ai().length, atStop, '끈 뒤 추가 배치 없음');
+    assert(atStop < Math.ceil(TOTAL / 30), '전체 배치를 다 보내기 전에 멈춤: ' + atStop);
+  });
+
+  test('mergeSubtitles: 가까운 자막은 합치고 먼 자막은 나눈다', async () => {
+    const merged = H.mergeSubtitles([
+      { startMs: 0, endMs: 1000, text: 'a' },
+      { startMs: 1500, endMs: 2500, text: 'b' },   // 간격 0.5초 → 병합
+      { startMs: 9000, endMs: 9500, text: 'c' },   // 간격 6.5초 → 분리
+    ]);
+    assertEqual(merged, [{ startMs: 0, endMs: 2500, text: 'a b' }, { startMs: 9000, endMs: 9500, text: 'c' }]);
+  });
+
+  await runTests();
+})();
+</script>
+</body>
+</html>

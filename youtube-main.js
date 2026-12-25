@@ -115,96 +115,84 @@
     return subs;
   }
 
+  // --- 자막 본문 확보 ---
+  // 순서: ① 플레이어가 이미 받아 간 자막(인터셉트로 캡처) → ② 트랙 URL 직접 fetch
+  //       → ③ 자막 트랙을 켜서 플레이어가 요청하게 만든 뒤 캡처
+
+  // 여러 소스에서 캡션 트랙 목록을 찾는다 (SPA 이동 직후에는 소스마다 갱신 시점이 다르다)
+  function getCaptionTracks(player) {
+    const sources = [
+      player.getPlayerResponse?.(),
+      window.__hotdogPlayerResponse,
+      window.ytInitialPlayerResponse,
+    ];
+    for (const pr of sources) {
+      const tracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+      if (tracks?.length > 0) return tracks;
+    }
+    return [];
+  }
+
+  // ② 트랙 URL을 직접 fetch. ASR(자동생성) 자막은 직접 fetch 시 빈 응답이라 건너뛴다.
+  async function fetchTrackDirect(tracks) {
+    try {
+      if (tracks.length === 0) return null;
+      const track = tracks.find((t) => t.kind !== 'asr') || tracks[0];
+      if (track.kind === 'asr') return null;
+
+      const url = track.baseUrl + (track.baseUrl.includes('?') ? '&' : '?') + 'fmt=json3';
+      const resp = await originalFetch(url);
+      if (!resp.ok) return null;
+      return (await resp.text()) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ③ captions 모듈을 로드하고 트랙을 켜서 플레이어가 자막을 요청하게 한 뒤, 인터셉트로 받는다.
+  async function captureByActivatingTrack(player, tracks) {
+    if (!player.loadModule) return null;
+    player.loadModule('captions');
+
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 800));
+
+      if (capturedSubtitleData) {
+        // 켜 둔 자막을 다시 끈다 (사용자가 CC를 켠 것이 아니므로)
+        try { player.unloadModule('captions'); } catch {}
+        return capturedSubtitleData;
+      }
+
+      // 트랙 활성화 시도 (플레이어의 tracklist 우선, 없으면 playerResponse의 트랙)
+      const tracklist = player.getOption?.('captions', 'tracklist');
+      const trackToSet = tracklist?.[0] || (tracks[0] ? { languageCode: tracks[0].languageCode } : null);
+      if (trackToSet) {
+        try {
+          player.setOption('captions', 'track', trackToSet);
+          // YouTube 자체 자막 표시 즉시 숨김
+          const captionWindow = document.querySelector('.ytp-caption-window-container');
+          if (captionWindow) captionWindow.style.display = 'none';
+        } catch {}
+      }
+    }
+    return null;
+  }
+
+  async function loadSubtitleText() {
+    if (capturedSubtitleData) return capturedSubtitleData; // ①
+    const player = document.getElementById('movie_player');
+    if (!player) return null;
+    const tracks = getCaptionTracks(player);
+    return (await fetchTrackDirect(tracks)) || (await captureByActivatingTrack(player, tracks));
+  }
+
   // --- Content script 요청 처리 ---
   document.addEventListener('hotdog-fetch-subs', async () => {
-    const done = (subs) => {
-      document.dispatchEvent(new CustomEvent('hotdog-subs-result', { detail: JSON.stringify(subs) }));
-    };
-
+    let subs = [];
     try {
-      let text = capturedSubtitleData;
-
-      // 캡처된 데이터가 없으면 플레이어 API로 자막 로드 시도
-      if (!text) {
-        const player = document.getElementById('movie_player');
-        if (player) {
-          // 방법 1: 여러 소스에서 캡션 트랙 URL 추출 시도
-          const prSources = [
-            player.getPlayerResponse?.(),
-            window.__hotdogPlayerResponse,
-            window.ytInitialPlayerResponse,
-          ];
-          const pr = prSources.find(s => s?.captions?.playerCaptionsTracklistRenderer?.captionTracks?.length > 0) || prSources.find(Boolean);
-          if (pr) {
-            try {
-              const tracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-
-              if (tracks && tracks.length > 0) {
-                const track = tracks.find((t) => t.kind !== 'asr') || tracks[0];
-
-                // ASR(자동생성) 자막은 직접 fetch 시 빈 응답 → 건너뛰고 트랙 활성화로 진행
-                if (track.kind !== 'asr') {
-                  const url = track.baseUrl + (track.baseUrl.includes('?') ? '&' : '?') + 'fmt=json3';
-                  try {
-                    const resp = await originalFetch(url);
-                    if (resp.ok) {
-                      const respText = await resp.text();
-                      if (respText && respText.length > 0) {
-                        text = respText;
-                      }
-                    }
-                  } catch { /* 직접 fetch 실패는 무시 */ }
-                }
-              }
-            } catch { /* playerResponse 방법 실패는 무시 */ }
-          }
-
-          // 방법 2: captions 모듈 로드 + 트랙 활성화로 자막 fetch 트리거
-          if (!text && player.loadModule) {
-            player.loadModule('captions');
-
-            // 방법 1에서 얻은 트랙 정보 활용
-            const knownTracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
-
-            for (let attempt = 0; attempt < 8; attempt++) {
-              await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 800));
-
-              // 인터셉트로 캡처되었는지 확인
-              if (capturedSubtitleData) {
-                text = capturedSubtitleData;
-                break;
-              }
-
-              // 트랙 활성화 시도 (알려진 트랙 또는 tracklist에서)
-              const tracklist = player.getOption?.('captions', 'tracklist');
-              const trackToSet = tracklist?.[0] || (knownTracks?.[0] ? { languageCode: knownTracks[0].languageCode } : null);
-
-              if (trackToSet) {
-                try {
-                  player.setOption('captions', 'track', trackToSet);
-                  // YouTube 자체 자막 표시 즉시 숨김
-                  const captionWindow = document.querySelector('.ytp-caption-window-container');
-                  if (captionWindow) captionWindow.style.display = 'none';
-                } catch {}
-              }
-            }
-
-            // 활성화된 자막을 다시 숨김 (사용자가 CC를 원하지 않으므로)
-            if (text) {
-              try { player.unloadModule('captions'); } catch {}
-            }
-          }
-        }
-      }
-
-      if (!text || !text.trim()) {
-        done([]);
-        return;
-      }
-
-      done(parseSubtitleText(text));
-    } catch {
-      done([]);
-    }
+      const text = await loadSubtitleText();
+      if (text && text.trim()) subs = parseSubtitleText(text);
+    } catch { /* 실패하면 빈 목록으로 응답 */ }
+    document.dispatchEvent(new CustomEvent('hotdog-subs-result', { detail: JSON.stringify(subs) }));
   });
 })();

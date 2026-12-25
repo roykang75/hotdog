@@ -14,7 +14,7 @@ zip -r "$OUTPUT" \
   popup.js \
   popup.css \
   background.js \
-  content.js \
+  content/ \
   content.css \
   youtube-main.js \
   icons/ \

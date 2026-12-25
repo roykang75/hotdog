@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>hotdog test — youtube-main.js (MAIN world 자막 캡처)</title>
+<script src="/test/lib/harness.js"></script>
+<script src="/youtube-main.js"></script>
+</head>
+<body>
+<script>
+(async () => {
+  // content script가 하듯 CustomEvent로 자막을 요청한다
+  const requestSubs = () => new Promise((resolve) => {
+    document.addEventListener('hotdog-subs-result', (e) => resolve(JSON.parse(e.detail)), { once: true });
+    document.dispatchEvent(new CustomEvent('hotdog-fetch-subs'));
+  });
+  // 플레이어가 자막을 받아 가는 것을 흉내 낸다 → fetch 인터셉트가 캡처
+  const playerFetches = async (kind, fmt) => {
+    await (await fetch(`/timedtext?kind=${kind}&fmt=${fmt}`)).text();
+    await wait(30);
+  };
+  const resetCapture = () => document.dispatchEvent(new Event('yt-navigate-finish'));
+
+  test('json3 자막을 캡처해 파싱한다 (줄바꿈뿐인 이벤트는 제외)', async () => {
+    await playerFetches('json3', 'json3');
+    assertEqual(await requestSubs(), [{ startMs: 0, endMs: 1000, text: 'json line' }]);
+  });
+
+  test('srv1(<text start dur>) 자막을 파싱한다', async () => {
+    await playerFetches('srv1', 'srv3');
+    assertEqual(await requestSubs(), [
+      { startMs: 1200, endMs: 3600, text: 'Hello &amp; bye' },
+      { startMs: 4000, endMs: 5500, text: "Second 'line'" },
+    ]);
+  });
+
+  test('srv3(<p t d>) 자막을 파싱한다 (속성 순서 무관, 내부 태그 제거, 빈 줄 제외)', async () => {
+    await playerFetches('srv3', 'srv3');
+    assertEqual(await requestSubs(), [
+      { startMs: 1200, endMs: 3600, text: 'Hello there & welcome' },
+      { startMs: 4000, endMs: 5800, text: "It's a <test>" },
+    ]);
+  });
+
+  test('자막 목록 요청(type=list)이나 fmt 없는 요청은 캡처하지 않는다', async () => {
+    resetCapture();
+    await (await fetch('/timedtext?kind=json3&type=list&fmt=json3')).text();
+    await (await fetch('/timedtext?kind=json3')).text();
+    await wait(30);
+    assertEqual(await requestSubs(), [], '캡처된 것도 플레이어도 없으면 빈 목록');
+  });
+
+  test('캡처가 없으면 플레이어의 수동 자막 트랙을 직접 받아 온다', async () => {
+    resetCapture();
+    const player = document.createElement('div');
+    player.id = 'movie_player';
+    player.getPlayerResponse = () => ({
+      captions: { playerCaptionsTracklistRenderer: { captionTracks: [
+        { kind: 'asr', baseUrl: '/timedtext?kind=srv3' },
+        { kind: '', baseUrl: '/timedtext?kind=json3' },
+      ] } },
+    });
+    document.body.appendChild(player);
+    assertEqual(await requestSubs(), [{ startMs: 0, endMs: 1000, text: 'json line' }], 'ASR이 아닌 트랙 사용');
+    player.remove();
+  });
+
+  await runTests();
+})();
+</script>
+</body>
+</html>

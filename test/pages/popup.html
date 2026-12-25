@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>hotdog test — 팝업</title>
+<script src="/test/lib/harness.js"></script>
+</head>
+<body>
+<iframe id="popup" style="width:320px;height:520px;border:1px solid #ccc;margin:160px 0 0 8px"></iframe>
+<script>
+(async () => {
+  // 실제 popup.html을 iframe에 넣되, popup.js보다 먼저 chrome API 대역을 끼워 넣는다.
+  const P = {
+    store: {},
+    tabMessages: [],      // chrome.tabs.sendMessage 기록
+    injected: [],         // chrome.scripting.* 기록
+    noReceiverTabs: new Set(), // content script가 아직 없는 탭 (첫 sendMessage가 실패)
+    reply: () => ({ success: true, count: 3 }),
+  };
+  window.P = P;
+  const manifest = await (await fetch('/manifest.json')).json();
+
+  async function openPopup() {
+    P.tabMessages.length = 0;
+    P.injected.length = 0;
+    const html = (await (await fetch('/popup.html')).text())
+      .replace('href="popup.css"', 'href="/popup.css"')
+      .replace('<script src="popup.js">', '<script>(' + stub.toString() + ')(parent.P, ' + JSON.stringify(manifest) + ');<\/script><script src="/popup.js">');
+    const frame = document.getElementById('popup');
+    await new Promise((resolve) => { frame.onload = resolve; frame.srcdoc = html; });
+    await wait(30); // 초기 저장소 로드
+    return frame.contentDocument;
+  }
+
+  function stub(P, manifest) {
+    const clone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
+    const answer = (promise, cb) => (cb ? void promise.then(cb) : promise);
+    window.chrome = {
+      runtime: { lastError: null, getManifest: () => manifest },
+      storage: { local: {
+        get: (keys, cb) => {
+          const out = {};
+          for (const k of [].concat(keys)) if (k in P.store) out[k] = clone(P.store[k]);
+          return answer(Promise.resolve(out), cb);
+        },
+        set: (items, cb) => { Object.assign(P.store, clone(items)); return answer(Promise.resolve(), cb); },
+        remove: (keys, cb) => { for (const k of [].concat(keys)) delete P.store[k]; return answer(Promise.resolve(), cb); },
+      } },
+      tabs: {
+        query: (q, cb) => answer(Promise.resolve(q.active ? [{ id: 1 }] : [{ id: 1 }, { id: 2 }]), cb),
+        sendMessage: (tabId, message, cb) => {
+          P.tabMessages.push({ tabId, message: clone(message) });
+          if (P.noReceiverTabs.has(tabId)) {
+            const err = new Error('Could not establish connection. Receiving end does not exist.');
+            return cb ? void cb(undefined) : Promise.reject(err);
+          }
+          if (P.channelCloses) {
+            // 응답을 기다리던 중 탭이 다른 페이지로 이동한 경우
+            const err = new Error('A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received');
+            return cb ? void cb(undefined) : Promise.reject(err);
+          }
+          return answer(Promise.resolve(P.reply(message)), cb);
+        },
+        create: () => {},
+      },
+      scripting: {
+        insertCSS: async (d) => { P.injected.push({ css: d.files }); },
+        executeScript: async (d) => { P.injected.push({ js: d.files }); P.noReceiverTabs.delete(d.target.tabId); },
+      },
+    };
+  }
+
+  const SERVER = { id: 's1', name: 'Local LLM', endpoint: 'http://localhost:1234/v1', model: 'm1', apiKey: 'sk-secret' };
+
+  test('번역: 고른 언어·엔진만 보내고 AI 주소·키는 보내지 않는다', async () => {
+    P.store = { aiServers: [SERVER], engine: 'ai:s1', targetLang: 'ja' };
+    const doc = await openPopup();
+    doc.getElementById('translateBtn').click();
+    await waitFor(() => doc.getElementById('status').textContent.includes('번역 완료'), '완료 표시');
+    assertEqual(P.tabMessages, [{ tabId: 1, message: { action: 'translate', targetLang: 'ja', engine: 'ai:s1' } }]);
+    assertEqual(doc.getElementById('status').textContent, '번역 완료! (3개 블록)');
+    assertEqual(P.injected, [], 'content script가 이미 있으면 다시 주입하지 않음');
+  });
+
+  test('번역: content script가 없는 탭에는 매니페스트의 파일을 주입한 뒤 다시 보낸다', async () => {
+    P.store = {};
+    P.noReceiverTabs.add(1);
+    const doc = await openPopup();
+    doc.getElementById('translateBtn').click();
+    await waitFor(() => doc.getElementById('status').textContent.includes('번역 완료'), '완료 표시');
+    assertEqual(P.injected, [{ css: manifest.content_scripts[0].css }, { js: manifest.content_scripts[0].js }]);
+    assertEqual(P.tabMessages.length, 2, '주입 후 재전송');
+  });
+
+  test('번역 도중 탭이 이동하면 다시 주입·재전송하지 않는다', async () => {
+    P.store = {};
+    const doc = await openPopup();
+    P.channelCloses = true;
+    doc.getElementById('translateBtn').click();
+    await waitFor(() => doc.getElementById('status').textContent === '페이지에 접근할 수 없습니다.', '오류 안내');
+    P.channelCloses = false;
+    assertEqual(P.injected, [], '주입 없음');
+    assertEqual(P.tabMessages.length, 1, '재전송 없음');
+  });
+
+  test('번역 제거: content script가 없는 탭에 주입하지 않는다', async () => {
+    P.store = {};
+    P.noReceiverTabs.add(1);
+    const doc = await openPopup();
+    doc.getElementById('removeBtn').click();
+    await wait(50);
+    P.noReceiverTabs.delete(1);
+    assertEqual(P.injected, [], '주입 없음');
+    assertEqual(P.tabMessages.length, 1, '한 번만 전송');
+  });
+
+  test('번역: 진행 중이면 안내하고, 실패하면 이유를 보여 준다', async () => {
+    P.store = {};
+    const doc = await openPopup();
+    P.reply = () => ({ success: true, count: 0, busy: true });
+    doc.getElementById('translateBtn').click();
+    await waitFor(() => doc.getElementById('status').textContent === '이미 번역이 진행 중입니다.', 'busy 안내');
+    P.reply = () => ({ success: false, error: 'AI API error: 401' });
+    doc.getElementById('translateBtn').click();
+    await waitFor(() => doc.getElementById('status').textContent === 'AI API error: 401', '오류 안내');
+    assert(!doc.getElementById('translateBtn').disabled, '버튼 복구');
+    P.reply = () => ({ success: true, count: 3 });
+  });
+
+  test('요약: AI 엔진일 때만 켜지고 summarize 요청만 보낸다', async () => {
+    P.store = { aiServers: [SERVER], engine: 'google' };
+    let doc = await openPopup();
+    assert(doc.getElementById('summarizeBtn').disabled, 'Google 엔진에서는 비활성');
+
+    P.store.engine = 'ai:s1';
+    doc = await openPopup();
+    P.reply = () => ({ success: true, cached: false });
+    doc.getElementById('summarizeBtn').click();
+    await waitFor(() => doc.getElementById('status').textContent === '요약 완료', '완료 표시');
+    assertEqual(P.tabMessages, [{ tabId: 1, message: { action: 'summarize', targetLang: 'ko', engine: 'ai:s1' } }]);
+    P.reply = () => ({ success: true, count: 3 });
+  });
+
+  test('FAB 표시 스위치: 저장하고 모든 탭에 알린다', async () => {
+    P.store = {};
+    let doc = await openPopup();
+    const sw = doc.getElementById('fabVisible');
+    assertEqual(sw.checked, true, '기본 켜짐');
+    sw.click();
+    await waitFor(() => P.tabMessages.length === 2, '모든 탭에 전파');
+    assertEqual(P.store.fabVisible, false);
+    assertEqual(P.tabMessages.map((m) => [m.tabId, m.message]), [
+      [1, { action: 'setFabVisible', visible: false }],
+      [2, { action: 'setFabVisible', visible: false }],
+    ]);
+    doc = await openPopup();
+    assertEqual(doc.getElementById('fabVisible').checked, false, '다시 열어도 유지');
+  });
+
+  test('캐시 삭제: 저장소를 지우고 모든 탭에 알린다', async () => {
+    P.store = { hotdogCache: { a: 'b' } };
+    const doc = await openPopup();
+    doc.getElementById('clearCacheBtn').click();
+    await waitFor(() => !('hotdogCache' in P.store), '저장소 삭제');
+    assertEqual(P.tabMessages.map((m) => m.message.action), ['clearCache', 'clearCache']);
+  });
+
+  test('서버 저장: API 키 없이도 저장된다', async () => {
+    P.store = {};
+    const doc = await openPopup();
+    doc.getElementById('addServerBtn').click();
+    doc.getElementById('serverName').value = 'Ollama';
+    doc.getElementById('serverEndpoint').value = 'http://localhost:11434/v1';
+    doc.getElementById('serverModel').value = 'llama3';
+    doc.getElementById('saveServerBtn').click();
+    await waitFor(() => (P.store.aiServers || []).length === 1, '저장');
+    assertEqual([P.store.aiServers[0].name, P.store.aiServers[0].apiKey], ['Ollama', '']);
+  });
+
+  await runTests();
+})();
+</script>
+</body>
+</html>

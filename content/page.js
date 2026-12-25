@@ -1,0 +1,165 @@
+// 페이지 번역 실행·제거 (원문 아래에 번역문 삽입)
+(() => {
+  const H = window.__hotdog;
+  if (!H || H.loaded.has('page')) return;
+  H.loaded.add('page');
+
+  const {
+    state,
+    transCache, loadCache, saveCache, cacheKey, cacheGet,
+    translateTextGoogle, translateTextWithAI,
+    getTranslatableElements, getSameOriginFrameDocs, refitFrames,
+    showErrorToast, hideErrorToast,
+  } = H;
+
+  const BATCH_SIZE = 20;
+
+  // fab.js가 나중에 로드되므로 호출 시점에 찾는다
+  const syncFabUi = () => { if (H.syncFabUi) H.syncFabUi(); };
+
+  function addLoading(el) {
+    // el이 iframe 문서 소속일 수 있으므로 소유 문서로 노드를 만든다
+    const doc = el.ownerDocument;
+    const loader = doc.createElement('span');
+    loader.className = 'hotdog-loading';
+    const shine = doc.createElement('span');
+    shine.className = 'hotdog-loading-shine';
+    loader.appendChild(shine);
+    el.appendChild(loader);
+    return loader;
+  }
+
+  function replaceWithTranslation(loader, el, translated, originalText) {
+    if (!translated || translated.toLowerCase() === originalText.toLowerCase()) {
+      loader.remove();
+      return false;
+    }
+    const translationEl = el.ownerDocument.createElement('span');
+    translationEl.className = 'hotdog-translation';
+    translationEl.textContent = translated;
+    loader.remove();
+    if (el.tagName === 'LI') {
+      // LI 내부 grid/flex 레이아웃을 무시하고 전체 너비로 표시
+      translationEl.style.cssText = 'display:block!important;grid-column:1/-1!important;width:100%!important;';
+      el.appendChild(translationEl);
+    } else {
+      // 원문 요소 내부에 삽입하여, 요소 자체의 margin-bottom이
+      // 번역과 다음 단락 사이 간격을 자연스럽게 만들도록 한다.
+      // (sibling으로 after() 삽입 시 margin collapsing으로 번역이 다음 단락에 붙어보임)
+      el.appendChild(translationEl);
+    }
+    return true;
+  }
+
+  async function handleTranslate({ targetLang, ai, engineKey }) {
+    // 번역이 진행 중일 때 다시 호출되면 중복 번역이 누적되므로 차단
+    if (state.isTranslating) return { count: 0, subtitleCount: 0, busy: true };
+    state.isTranslating = true;
+    try {
+    removeTranslations();
+    syncFabUi();
+    await loadCache();
+
+    const elements = getTranslatableElements();
+    const useAI = !!ai;
+
+    let translatedCount = 0;
+
+    for (let i = 0; i < elements.length; i += BATCH_SIZE) {
+      const batch = elements.slice(i, i + BATCH_SIZE);
+      const texts = batch.map((el) => el.textContent.trim());
+      const loaders = batch.map((el) => addLoading(el));
+
+      // 캐시 히트 먼저 처리
+      const uncachedIndices = [];
+      for (let idx = 0; idx < batch.length; idx++) {
+        const key = cacheKey(texts[idx], targetLang, engineKey);
+        const cached = cacheGet(key);
+        if (cached) {
+          if (replaceWithTranslation(loaders[idx], batch[idx], cached, texts[idx])) translatedCount++;
+        } else {
+          uncachedIndices.push(idx);
+        }
+      }
+
+      if (uncachedIndices.length === 0) continue;
+
+      if (useAI) {
+        try {
+          const uncachedTexts = uncachedIndices.map((idx) => texts[idx]);
+          const results = await translateTextWithAI(uncachedTexts, targetLang, ai);
+          uncachedIndices.forEach((idx, ri) => {
+            const translated = results[ri];
+            if (translated) transCache.set(cacheKey(texts[idx], targetLang, engineKey), translated);
+            if (replaceWithTranslation(loaders[idx], batch[idx], translated, texts[idx])) translatedCount++;
+          });
+        } catch (err) {
+          uncachedIndices.forEach((idx) => loaders[idx]?.remove());
+          throw err;
+        }
+      } else {
+        // Google Translate: 동시 요청 5개로 제한하여 rate limit 회피
+        for (let j = 0; j < uncachedIndices.length; j += 5) {
+          const chunk = uncachedIndices.slice(j, j + 5);
+          const promises = chunk.map(async (idx) => {
+            try {
+              const translated = await translateTextGoogle(texts[idx], targetLang);
+              const trimmed = translated.trim();
+              if (trimmed) transCache.set(cacheKey(texts[idx], targetLang, engineKey), trimmed);
+              if (replaceWithTranslation(loaders[idx], batch[idx], trimmed, texts[idx])) translatedCount++;
+            } catch {
+              loaders[idx].remove();
+            }
+          });
+          await Promise.all(promises);
+        }
+      }
+    }
+
+    saveCache();
+    // 번역문 삽입으로 늘어난 iframe 본문 높이 반영
+    refitFrames();
+
+    if (elements.length === 0) {
+      throw new Error('번역할 텍스트를 찾을 수 없습니다.');
+    }
+
+    // 대상 블록은 찾았지만 한 개도 번역되지 않은 경우(요청 실패/이미 대상 언어 등)
+    if (translatedCount === 0) {
+      showErrorToast('번역된 내용이 없습니다. 번역 요청이 실패했거나 이미 대상 언어일 수 있습니다.');
+    }
+
+    // 팝업·단축키·FAB 어느 경로로 번역했든 FAB이 "번역됨" 상태를 알도록 여기서 기록
+    state.pageTranslated = true;
+    return { count: translatedCount, subtitleCount: 0 };
+    } finally {
+      state.isTranslating = false;
+      syncFabUi();
+    }
+  }
+
+  const TRANSLATION_NODE_SELECTOR =
+    '.hotdog-translation, .hotdog-translation-wrap, .hotdog-loading, .hotdog-gmail-subject-wrap';
+
+  function removeTranslations() {
+    hideErrorToast();
+    document.querySelectorAll(TRANSLATION_NODE_SELECTOR).forEach((el) => el.remove());
+    // iframe 본문에 삽입한 번역도 함께 제거하고 프레임 높이를 되돌린다
+    for (const doc of getSameOriginFrameDocs()) {
+      doc.querySelectorAll(TRANSLATION_NODE_SELECTOR).forEach((el) => el.remove());
+    }
+    refitFrames();
+    // YouTube 자막 오버레이는 여기서 끄지 않는다 — 플레이어의 🌭 버튼이 따로 제어하며,
+    // 페이지(댓글 등) 번역/제거가 보고 있던 자막까지 꺼 버리면 버튼 표시와도 어긋난다.
+    if (state.translationHidden) {
+      state.translationHidden = false;
+      document.body.classList.remove('hotdog-hide-translation');
+    }
+    state.pageTranslated = false;
+    syncFabUi();
+  }
+
+  Object.assign(H, {
+    handleTranslate, removeTranslations,
+  });
+})();

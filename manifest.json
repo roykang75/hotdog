@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hotdog Translator",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Translate web pages, Gmail, and YouTube subtitles with Google Translate or AI models.",
   "permissions": [
     "activeTab",
@@ -44,7 +44,18 @@
         "content.css"
       ],
       "js": [
-        "content.js"
+        "content/core.js",
+        "content/cache.js",
+        "content/engines.js",
+        "content/collect.js",
+        "content/ui-style.js",
+        "content/ui.js",
+        "content/page.js",
+        "content/youtube.js",
+        "content/summary.js",
+        "content/selection.js",
+        "content/fab.js",
+        "content/main.js"
       ]
     },
     {

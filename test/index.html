@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>hotdog tests</title>
+<style>
+  body { font: 14px/1.6 system-ui, sans-serif; margin: 24px; }
+  li { margin: 2px 0; } .ok { color: #15803d; } .fail { color: #b91c1c; } .wait { color: #888; }
+  pre { background: #f6f6f6; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; }
+  iframe { position: absolute; left: -9999px; width: 1000px; height: 700px; }
+</style>
+</head>
+<body>
+<h1>Hotdog Translator — 테스트</h1>
+<p>각 페이지를 숨은 iframe으로 실행하고 결과를 모읍니다. 항목을 누르면 그 페이지만 따로 열립니다.</p>
+<ul id="list"></ul>
+<pre id="summary">실행 중…</pre>
+<script>
+  // YouTube 테스트는 호스트 이름으로 판별되므로 *.localhost 별칭으로 연다 (크롬은 *.localhost를 127.0.0.1로 연결)
+  const youtubeOrigin = `http://youtube.com.localhost:${location.port}`;
+  const pages = [
+    { name: '페이지 번역 · 요약 · FAB', url: '/test/pages/page.html' },
+    { name: '팝업', url: '/test/pages/popup.html' },
+    { name: 'background.js', url: '/test/pages/background.html' },
+    { name: 'youtube-main.js', url: '/test/pages/ymain.html' },
+    { name: 'YouTube 자막', url: youtubeOrigin + '/watch?v=test' },
+  ];
+  const results = new Map();
+  const list = document.getElementById('list');
+
+  pages.forEach((page, i) => {
+    const li = document.createElement('li');
+    li.className = 'wait';
+    li.innerHTML = `<a href="${page.url}" target="_blank"></a> <span>…</span>`;
+    li.querySelector('a').textContent = page.name;
+    list.appendChild(li);
+    const frame = document.createElement('iframe');
+    frame.src = page.url;
+    frame.dataset.index = i;
+    document.body.appendChild(frame);
+    page.frame = frame;
+    page.li = li;
+  });
+
+  addEventListener('message', (e) => {
+    const r = e.data && e.data.hotdogTest;
+    const page = pages.find((p) => p.frame.contentWindow === e.source);
+    if (!r || !page) return;
+    results.set(page, r);
+    page.li.className = r.failed ? 'fail' : 'ok';
+    page.li.querySelector('span').textContent = `${r.passed} passed, ${r.failed} failed`;
+    if (results.size === pages.length) {
+      const all = [...results.values()];
+      const failed = all.flatMap((x) => x.details.filter((d) => !d.ok).map((d) => `FAIL  ${x.page} › ${d.name}\n      ${d.error}`));
+      const total = { passed: all.reduce((n, x) => n + x.passed, 0), failed: failed.length };
+      window.__results = { ...total, pages: all };
+      document.getElementById('summary').textContent = [...failed, `${total.passed} passed, ${total.failed} failed`].join('\n');
+    }
+  });
+</script>
+</body>
+</html>

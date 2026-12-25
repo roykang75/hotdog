@@ -17,6 +17,7 @@ Google 번역과 OpenAI 호환 API(GPT, Ollama, LM Studio 등)를 지원하며, 
   - **번역 중 "핫도그 데워지는" 효과** (따뜻한 배경 + 바닥 열기 + 김 + 지글거림)
   - **📸 캡처 버튼**: hover 시 상단에 나타나며, 클릭하면 화면 캡처를 위해 FAB을 잠시 숨김(시간 설정 가능)
   - **📋 요약 버튼**: hover 시 하단에 나타남
+  - 팝업의 **플로팅 버튼 표시** 스위치로 켜고 끌 수 있고, OTT 사이트(넷플릭스·티빙·디즈니+·웨이브 등)에서는 자동으로 숨김
 - **다중 번역 엔진**: Google 번역 + OpenAI 호환 AI 서버 (복수 등록/전환 가능)
 - **프리셋 지원**: GitHub Models, OpenAI GPT-4o-mini, GPT-5-mini 원클릭 설정
 - **로컬/사내 AI 서버 지원**: `http://` 엔드포인트 허용. 모든 AI 호출을 background 서비스워커로 프록시하여 혼합 콘텐츠·CORS 제약을 우회
@@ -29,15 +30,27 @@ Google 번역과 OpenAI 호환 API(GPT, Ollama, LM Studio 등)를 지원하며, 
 ```
 hotdog/
 ├── manifest.json        # Chrome Extension Manifest V3 설정
-├── background.js        # Service Worker (Google 번역 + AI 호출 프록시)
-├── popup.html           # 팝업 UI (4-View: 메인/설정/서버목록/서버폼)
-├── popup.css            # 팝업 스타일 (앰버 테마)
-├── popup.js             # 팝업 로직 (엔진 선택, 서버 CRUD, 설정, 번역 실행)
-├── content.js           # 콘텐츠 스크립트 (페이지/Gmail 번역 + 선택 번역 + YouTube 자막 + FAB)
-├── content.css          # 번역 텍스트, 자막 오버레이, FAB 스타일/애니메이션
+├── background.js        # Service Worker (Google 번역 + AI 호출, AI 서버 주소·키는 콘텐츠 스크립트가 아닌 여기서 읽음)
+├── popup.html / .css    # 팝업 UI (4-View: 메인/설정/서버목록/서버폼)
+├── popup.js             # 팝업 로직 (엔진 선택, 서버 CRUD, 설정) — 번역·요약은 요청만 보냄
+├── content/             # 콘텐츠 스크립트 (매니페스트에 적힌 순서대로 로드, 빌드 도구 없음)
+│   ├── core.js          #   공용 네임스페이스(window.__hotdog), 설정·저장소·background 호출
+│   ├── cache.js         #   번역 캐시 (메모리 + chrome.storage, 탭 간 병합)
+│   ├── engines.js       #   Google 번역 / AI 호출 (실제 요청은 background)
+│   ├── collect.js       #   번역 대상 수집 (일반 페이지, 사이트 전용 수집기, 동일 출처 iframe)
+│   ├── ui-style.js      #   확장 UI용 CSS (Shadow DOM에 넣는 문자열)
+│   ├── ui.js            #   확장 UI를 담는 Shadow DOM 루트 + 에러 토스트
+│   ├── page.js          #   페이지 번역 실행·제거
+│   ├── youtube.js       #   YouTube 자막 오버레이 + 플레이어 버튼
+│   ├── summary.js       #   페이지 요약 + 요약 카드
+│   ├── selection.js     #   선택 번역 툴팁
+│   ├── fab.js           #   플로팅 버튼(FAB) + 단축키
+│   └── main.js          #   팝업 메시지 처리 + 초기화
+├── content.css          # 페이지 DOM에 삽입되는 요소(번역문, 자막 오버레이, YouTube 버튼) 스타일
 ├── youtube-main.js      # YouTube MAIN world 스크립트 (자막 데이터 인터셉트)
 ├── privacy-policy.html  # 개인정보처리방침
 ├── build.sh             # Chrome Web Store 업로드용 ZIP 빌드 (런타임 파일만 포함)
+├── test/                # 브라우저에서 도는 테스트 (아래 "테스트" 참고)
 ├── icons/
 │   ├── hotdog.svg       # 핫도그 아이콘 원본 (SVG)
 │   ├── icon16.png       # 툴바/확장 아이콘 (투명 배경)
@@ -52,13 +65,18 @@ hotdog/
 
 | 파일 | 역할 |
 |------|------|
-| `manifest.json` | 권한(`activeTab`, `storage`, `scripting`), 호스트 권한(`*://*/*` — 임의 AI 엔드포인트 호출용), MAIN world 스크립트 등록 |
-| `background.js` | Google 번역 + AI(`/chat/completions`) 호출을 대신 수행하는 Service Worker 프록시 (혼합 콘텐츠·CORS 우회) |
-| `popup.html` | 4개 뷰 구조 — 메인(번역), 설정, 서버 목록, 서버 추가/편집 폼 |
-| `popup.js` | 엔진 드롭다운 동적 생성, AI 서버 등록/수정/삭제, 프리셋 버튼, 설정(캡처 숨김 시간 등), 캐시 삭제 |
-| `content.js` | 페이지 DOM에서 번역 대상 수집 (YouTube/Gmail 전용 셀렉터), 선택 번역, 번역 캐싱, 동시 번역 잠금, FAB 관리 |
-| `content.css` | 번역 텍스트, FAB 및 "데워지는" 로딩 애니메이션, 자막 오버레이, YouTube 버튼 스타일 |
+| `manifest.json` | 권한(`activeTab`, `storage`, `scripting`), 호스트 권한(`*://*/*` — 임의 AI 엔드포인트 호출용), 콘텐츠 스크립트 로드 순서, MAIN world 스크립트 등록 |
+| `background.js` | Google 번역 + AI(`/chat/completions`) 호출을 대신 수행하는 Service Worker (혼합 콘텐츠·CORS 우회). 메시지로는 서버 id만 받고 주소·API 키는 저장소에서 직접 읽음 |
+| `popup.js` | 엔진 드롭다운, AI 서버 등록/수정/삭제, 프리셋, 설정, 캐시 삭제, FAB 표시 스위치. 번역·요약은 활성 탭에 `translate`/`summarize` 요청만 보냄 |
+| `content/*.js` | 번역 대상 수집, 페이지·선택·자막 번역, 요약, 캐시, FAB. 팝업에서 눌러도 FAB에서 눌러도 같은 함수가 실행됨 |
+| `content.css` | 번역 텍스트, 자막 오버레이, YouTube 버튼 스타일 (FAB 등 확장 UI 스타일은 `content/ui-style.js`) |
 | `youtube-main.js` | MAIN world에서 fetch/XHR 인터셉트로 YouTube 자막(timedtext) 데이터 캡처, 플레이어 API 폴백 |
+
+### 콘텐츠 스크립트 구조
+
+- `content/`의 각 파일은 IIFE이며, 공용 객체 `window.__hotdog`에 함수를 내보내고(`Object.assign(H, {...})`) 앞선 파일의 것을 꺼내 쓴다. 파일 순서는 `manifest.json`의 `content_scripts[0].js`가 정한다.
+- 확장 UI(FAB, 요약 카드, 선택 번역 툴팁, 에러 토스트)는 `<html>` 아래 `#hotdog-ui-root`의 **Shadow DOM** 안에 있어 페이지 CSS와 서로 영향을 주지 않는다. 번역문·자막 오버레이·YouTube 버튼은 페이지 레이아웃을 따라야 하므로 페이지 DOM에 둔다.
+- 사이트 전용 수집기(YouTube, Gmail)는 `content/collect.js`의 `SITE_COLLECTORS` 표에 `{ name, match, collect }`로 등록한다.
 
 ### YouTube 자막 번역 흐름
 
@@ -70,13 +88,18 @@ hotdog/
 6. 백그라운드에서 점진적 번역 → 번역 자막으로 자동 전환
 7. CC가 꺼져 있어도 `ytInitialPlayerResponse` 폴백으로 자막 로드
 
-### AI 호출 흐름
+### 번역·요약 호출 흐름
 
-AI 번역/요약은 콘텐츠 스크립트나 팝업에서 직접 호출하지 않고 **background 서비스워커를 경유**한다.
-이렇게 하면 `https` 페이지에서 `http` 로컬 AI 서버를 호출할 때 발생하는 **혼합 콘텐츠 차단**과 **CORS** 제약을 우회할 수 있다.
+팝업은 번역·요약을 직접 하지 않고 활성 탭의 콘텐츠 스크립트에 요청만 보낸다. 실제 네트워크 요청은 **background 서비스워커**가 보낸다.
+이렇게 하면 `https` 페이지에서 `http` 로컬 AI 서버를 호출할 때 발생하는 **혼합 콘텐츠 차단**과 **CORS** 제약을 우회할 수 있고, AI 서버 주소와 API 키가 페이지 쪽 스크립트를 거치지 않는다.
 
 ```
-content.js / popup.js  ──(chrome.runtime.sendMessage: aiChat)──►  background.js  ──(fetch)──►  AI 서버
+popup.js ──(tabs.sendMessage: translate / summarize)──► content/main.js
+FAB · 단축키 ─────────────────────────────────────────► (같은 함수)
+                                                            │
+                 (runtime.sendMessage: googleTranslate / aiChat { serverId, messages })
+                                                            ▼
+                                                      background.js ──(fetch)──► Google 번역 / AI 서버
 ```
 
 ### 데이터 저장 (`chrome.storage.local`)
@@ -95,6 +118,7 @@ content.js / popup.js  ──(chrome.runtime.sendMessage: aiChat)──►  back
     }
   ],
   captureHideSec: 3,                 // 캡처 시 FAB 숨김 시간(초)
+  fabVisible: true,                  // 플로팅 버튼 표시 여부 (팝업 스위치)
   fabBottomRatio: 0.05,              // FAB 위치(뷰포트 비율)
   fabRightRatio: 0.02,
   hotdogCache: { ... }               // 번역 캐시 (최대 5000건)
@@ -185,6 +209,25 @@ OpenAI 호환 API(`/v1/chat/completions`)를 지원하는 서비스라면 모두
 bash build.sh
 # hotdog-v{version}.zip 생성 (런타임 파일만 포함)
 ```
+
+## 테스트
+
+브라우저에서 도는 테스트가 `test/`에 있다. `chrome` API를 흉내 낸 대역 위에서 실제 소스 파일을 그대로 로드해 검증한다 (설치·빌드 불필요, Python 3와 Chrome만 있으면 된다).
+
+```bash
+python3 test/server.py          # 기본 포트 8765
+# 브라우저에서 http://127.0.0.1:8765/test/ 를 열면 전체가 실행되고 결과가 표시된다
+```
+
+| 페이지 | 대상 |
+|------|------|
+| `test/pages/page.html` | 페이지 번역, 요약, 캐시, FAB 상태·스위치, 선택 번역, Shadow DOM 격리 |
+| `test/pages/popup.html` | 팝업이 보내는 요청, 스위치, 서버 저장 |
+| `test/pages/background.html` | `background.js`의 AI/Google 호출, 키 처리, 에러 마스킹 |
+| `test/pages/ymain.html` | `youtube-main.js`의 자막 캡처와 json3/srv1/srv3 파싱 |
+| `test/pages/watch.html` | YouTube 자막 번역 (재생 위치 우선, 취소, 캐시) — `http://youtube.com.localhost:8765/watch?v=test` 로 열린다 |
+
+대역 위에서 도는 테스트라 실제 확장 권한, 실제 YouTube/Gmail 화면, 실제 AI 서버와의 동작은 확인하지 못한다. 그 부분은 확장을 로드해서 직접 확인한다.
 
 ## 개인정보처리방침
 
