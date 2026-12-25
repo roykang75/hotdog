@@ -205,6 +205,22 @@ FAB · 단축키 ─────────────────────
 4. 서버 이름, Endpoint URL, Model, API Key를 입력하고 **저장**한다.
 
 OpenAI 호환 API(`/v1/chat/completions`)를 지원하는 서비스라면 모두 사용 가능하다 (OpenAI, Ollama, LM Studio, vLLM 등).
+
+#### 번역 시 thinking 끄기
+
+서버 추가·편집 화면의 **번역 시 thinking 끄기** 스위치를 켜면, 그 서버로 보내는 번역 요청(페이지·Gmail·선택·YouTube 자막)에만 thinking을 끄는 값을 넣는다. thinking 모델에서 번역이 훨씬 빨라진다. AI 요약과 Google 번역, 스위치를 끈 서버의 요청은 바뀌지 않는다. 기본값은 꺼짐이고 서버마다 따로 저장한다(`aiServers[].disableThinkingForTranslation`).
+
+끄는 방법은 서버마다 달라서 `background.js`가 서버 종류에 따라 값을 고른다.
+
+| 서버 | 넣는 값 |
+|------|---------|
+| OpenAI · GitHub Models의 `gpt-5`, `gpt-5-mini`, `gpt-5-nano` | `reasoning_effort: "minimal"` (끌 수는 없고 최소로) |
+| OpenAI · GitHub Models의 `gpt-5.1` 이상 | `reasoning_effort: "none"` |
+| OpenAI · GitHub Models의 `o1`·`o3`·`o4` 계열 | `reasoning_effort: "low"` (끌 수는 없고 최소로) |
+| OpenAI · GitHub Models의 그 밖의 모델 (`gpt-4o-mini` 등) | 넣지 않음 |
+| 그 밖의 서버 (LM Studio, Ollama, vLLM, llama.cpp 등) | `reasoning_effort: "none"` + `chat_template_kwargs.enable_thinking: false` |
+
+서버가 이 값을 거절하면(400·422) 값을 하나씩 덜어 내며 다시 보내고, 끝내 받아 주지 않으면 스위치를 끈 것과 같은 요청으로 번역한다. 통한 방식은 브라우저를 닫을 때까지 기억한다. 값을 조용히 무시하는 서버에서는 오류 없이 thinking이 켜진 채로 번역된다.
 로컬/사내 서버의 `http://` 엔드포인트도 사용할 수 있다. Endpoint는 base URL(예: `http://localhost:1234/v1`)을 입력한다.
 
 ## 빌드

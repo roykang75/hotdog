@@ -161,6 +161,15 @@
       <span class="pat-note">models:read 권한 필요</span>
     </p>
 
+    <label class="switch-field" for="serverNoThinking">
+      <span class="switch-text">
+        <span class="switch-title" id="serverNoThinkingTitle">번역 시 thinking 끄기</span>
+        <span class="switch-desc" id="serverNoThinkingDesc">AI 요약에는 적용되지 않습니다.</span>
+      </span>
+      <input type="checkbox" id="serverNoThinking" class="switch" role="switch"
+             aria-labelledby="serverNoThinkingTitle" aria-describedby="serverNoThinkingDesc">
+    </label>
+
     <p id="formStatus" class="status" role="alert"></p>
     <button id="saveServerBtn" class="btn btn-primary btn-wide" type="button">저장</button>
   </section>

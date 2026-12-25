@@ -26,6 +26,56 @@ function redactSecrets(text) {
   );
 }
 
+// --- 번역 시 thinking 끄기 (서버별 설정 disableThinkingForTranslation) ---
+// thinking을 끄는 방법은 표준이 없고 서버마다 다르다. 그래서 서버 종류에 따라 보낼 값을 고르고,
+// 서버가 그 값을 거절하면(400/422) 한 단계씩 덜어 내며 다시 보낸다. 마지막 단계는 "아무것도 넣지 않음"
+// (= 스위치를 끈 것과 같은 요청)이라, thinking을 지원하지 않는 서버·모델에서도 번역은 그대로 된다.
+//
+//   OpenAI · GitHub Models (모델 이름으로 판단)
+//     gpt-5 / gpt-5-mini / gpt-5-nano   reasoning_effort: "minimal"  (끌 수는 없고 최소로)
+//     그 밖의 gpt-5.1 이상              reasoning_effort: "none"
+//     o1 · o3 · o4 계열                 reasoning_effort: "low"      (끌 수는 없고 최소로)
+//     gpt-4o-mini 등 thinking 없는 모델  아무것도 넣지 않음
+//   그 밖의 서버 (LM Studio · Ollama · vLLM · llama.cpp 등 직접 띄운 서버)
+//     1단계  reasoning_effort: "none" + chat_template_kwargs.enable_thinking: false
+//     2단계  reasoning_effort: "none"
+function thinkingOffAttempts(server) {
+  let host = '';
+  try { host = new URL(server.endpoint).hostname.toLowerCase(); } catch { /* 주소 형식 오류 */ }
+  const model = String(server.model).toLowerCase().replace(/^.*\//, ''); // "openai/gpt-5-mini" → "gpt-5-mini"
+  const openAiHosted = host === 'api.openai.com' || host === 'models.github.ai'
+    || host === 'models.inference.ai.azure.com' || host.endsWith('.openai.azure.com');
+  if (openAiHosted) {
+    if (/^gpt-5(-mini|-nano)?(-\d{4}-\d{2}-\d{2})?$/.test(model)) return [{ reasoning_effort: 'minimal' }];
+    if (/^gpt-([5-9]|\d{2,})/.test(model)) return [{ reasoning_effort: 'none' }];
+    if (/^o\d/.test(model)) return [{ reasoning_effort: 'low' }];
+    return [];
+  }
+  return [
+    { reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } },
+    { reasoning_effort: 'none' },
+  ];
+}
+
+// 서버·모델별로 통한 단계를 기억해, 거절당하는 요청을 매번 되풀이하지 않는다.
+// (서비스워커가 잠들었다 깨도 이어지도록 session 저장소에도 둔다 — 브라우저를 닫으면 지워진다)
+const thinkingLevelMemo = new Map();
+const THINKING_LEVEL_KEY = 'thinkingOffLevels';
+async function loadThinkingLevel(key) {
+  if (thinkingLevelMemo.has(key)) return thinkingLevelMemo.get(key);
+  try {
+    const saved = (await chrome.storage.session?.get(THINKING_LEVEL_KEY))?.[THINKING_LEVEL_KEY] || {};
+    for (const [k, v] of Object.entries(saved)) if (!thinkingLevelMemo.has(k)) thinkingLevelMemo.set(k, v);
+  } catch { /* session 저장소가 없는 환경 */ }
+  return thinkingLevelMemo.get(key) ?? 0;
+}
+function saveThinkingLevel(key, level) {
+  thinkingLevelMemo.set(key, level);
+  try {
+    chrome.storage.session?.set({ [THINKING_LEVEL_KEY]: Object.fromEntries(thinkingLevelMemo) })?.catch(() => {});
+  } catch { /* 무시 */ }
+}
+
 const handlers = {
   // { text, targetLang } → { success, translated }
   async googleTranslate({ text, targetLang }) {
@@ -61,8 +111,10 @@ const handlers = {
     return server ? { success: true, model: server.model } : { success: false };
   },
 
-  // OpenAI 호환 chat/completions. { serverId, messages } → { success, content }
-  async aiChat({ serverId, messages }) {
+  // OpenAI 호환 chat/completions. { serverId, messages, purpose } → { success, content }
+  //   purpose: 'translate' | 'summarize' — 요청의 목적. 서버의 "번역 시 thinking 끄기"는
+  //   'translate'일 때만 적용한다. 목적을 밝히지 않은 요청에는 적용하지 않는다.
+  async aiChat({ serverId, messages, purpose }) {
     const { aiServers = [] } = await chrome.storage.local.get('aiServers');
     const server = aiServers.find((s) => s.id === serverId);
     if (!server) return { success: false, error: 'AI 서버 설정을 찾을 수 없습니다.' };
@@ -75,11 +127,25 @@ const handlers = {
     if (server.apiKey) headers['Authorization'] = `Bearer ${server.apiKey}`;
 
     const endpoint = String(server.endpoint).replace(/\/+$/, '');
-    const res = await fetch(`${endpoint}/chat/completions`, {
+    const post = (extra) => fetch(`${endpoint}/chat/completions`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model: server.model, messages }),
+      body: JSON.stringify({ model: server.model, messages, ...extra }),
     });
+
+    // 스위치가 꺼져 있거나 번역이 아니면 attempts가 비어, 기존과 똑같은 요청 한 번만 보낸다
+    const wantsThinkingOff = purpose === 'translate' && server.disableThinkingForTranslation === true;
+    const attempts = wantsThinkingOff ? thinkingOffAttempts(server) : [];
+    const memoKey = `${endpoint}|${server.model}`;
+    let level = attempts.length ? Math.min(await loadThinkingLevel(memoKey), attempts.length) : 0;
+
+    let res = await post(attempts[level]);
+    // 서버가 thinking 관련 값을 거절하면 한 단계씩 덜어 내고 다시 보낸다
+    while (!res.ok && (res.status === 400 || res.status === 422) && level < attempts.length) {
+      level++;
+      res = await post(attempts[level]);
+    }
+    if (res.ok && attempts.length) saveThinkingLevel(memoKey, level);
     if (!res.ok) {
       const body = await res.text().catch(() => '');
       return { success: false, error: `AI API error: ${res.status} ${redactSecrets(body.slice(0, 200))}`.trim() };

@@ -577,6 +577,24 @@ button { cursor: pointer; }
 .pat-guide a:hover { text-decoration: underline; }
 .pat-note { color: var(--ink-2); font-size: 11px; font-weight: 500; }
 
+/* 서버별 옵션 스위치: 제목 + 설명, 줄 전체가 눌린다 */
+.switch-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 12px 0;
+  padding: 3px 3px 3px 3px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pat-guide:not([hidden]) + .switch-field { margin-top: 2px; }
+
+.switch-text { display: flex; flex-direction: column; min-width: 0; }
+.switch-title { font-size: 12px; font-weight: 600; line-height: 21px; }
+.switch-desc { color: var(--ink-2); font-size: 11px; font-weight: 400; line-height: 18px; }
+
 #viewServerForm .status { margin: 8px 12px 0; }
 #saveServerBtn { margin-top: 13px; }
 

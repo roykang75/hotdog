@@ -120,7 +120,8 @@
     assertEqual(translations(), BLOCKS);
     const msg = T.ai()[0];
     assertEqual(msg.serverId, 's1');
-    assertEqual(Object.keys(msg).sort(), ['action', 'messages', 'serverId']);
+    assertEqual(Object.keys(msg).sort(), ['action', 'messages', 'purpose', 'serverId']);
+    assertEqual(msg.purpose, 'translate', '번역 요청임을 밝힌다');
     assert(!JSON.stringify(T.sent).includes('sk-secret'), 'API 키가 메시지에 실리면 안 됨');
     assert(!T.requestedKeys().includes('aiServers'), 'content script는 aiServers(주소·키)를 요청하지 않음');
     assert(document.querySelector('p .hotdog-translation').textContent.startsWith('AI:'));
@@ -277,6 +278,37 @@
     getSelection().removeAllRanges();
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
     assert(!H.uiQuery('.hotdog-selection-tooltip'), '바깥을 누르면 닫힘');
+  });
+
+  test('AI 요청의 목적: 페이지·선택 번역은 translate, 요약은 summarize로 구분해 보낸다', async () => {
+    await reset();
+    useAI({ ...AI_SERVER, id: 'purpose', model: 'purpose-model' });
+    T.sent.length = 0;
+    // 선택 번역
+    const p = document.getElementById('last');
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }));
+    await waitFor(() => H.uiQuery('.hotdog-selection-text'), '선택 번역');
+    assertEqual(T.ai().map((m) => m.purpose), ['translate'], '선택 번역');
+    getSelection().removeAllRanges();
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+    // 요약
+    T.sent.length = 0;
+    const r = await T.send({ action: 'summarize', targetLang: 'ko', engine: 'ai:purpose' });
+    assertEqual(r.success, true);
+    assertEqual(T.ai().map((m) => m.purpose), ['summarize'], '요약');
+    // 페이지 번역
+    T.sent.length = 0;
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'ai:purpose' });
+    assert(T.ai().length >= 1 && T.ai().every((m) => m.purpose === 'translate'), '페이지 번역');
+    // 목적 없이는 부를 수 없다
+    let threw = false;
+    try { await H.chatWithAI({ serverId: 'purpose' }, []); } catch { threw = true; }
+    assert(threw, '목적을 밝히지 않은 호출은 거부');
+    useAI();
   });
 
   test('renderMarkdown은 HTML을 이스케이프한다', async () => {

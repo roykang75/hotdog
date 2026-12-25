@@ -411,6 +411,8 @@ const PRESETS = {
   presetOpenAI5: { name: 'OpenAI GPT-5-mini', endpoint: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
 };
 
+const serverNoThinkingInput = $('serverNoThinking');
+
 const FORM_INPUTS = [serverNameInput, serverEndpointInput, serverModelInput, serverApiKeyInput];
 
 function setFormStatus(message, invalidInputs = []) {
@@ -436,7 +438,14 @@ function syncPresetSelection() {
   serverApiKeyInput.placeholder = githubSelected ? 'github_pat_…' : 'sk-…';
 }
 
-function fillForm({ name = '', endpoint = '', model = '', apiKey = '' }) {
+// 폼 전체를 채운다 (서버 추가·편집을 열 때). 저장값이 없는 예전 서버의 스위치는 꺼짐이다.
+function fillForm({ name = '', endpoint = '', model = '', apiKey = '', disableThinkingForTranslation = false }) {
+  fillConnection({ name, endpoint, model, apiKey });
+  serverNoThinkingInput.checked = disableThinkingForTranslation === true;
+}
+
+// 접속 정보만 채운다 (프리셋을 고를 때) — 입력 중인 스위치 값은 건드리지 않는다
+function fillConnection({ name = '', endpoint = '', model = '', apiKey = '' }) {
   serverNameInput.value = name;
   serverEndpointInput.value = endpoint;
   serverModelInput.value = model;
@@ -447,7 +456,7 @@ function fillForm({ name = '', endpoint = '', model = '', apiKey = '' }) {
 
 for (const [id, preset] of Object.entries(PRESETS)) {
   $(id).addEventListener('click', () => {
-    fillForm(preset);
+    fillConnection(preset);
     serverApiKeyInput.focus();
   });
 }
@@ -489,6 +498,7 @@ saveServerBtn.addEventListener('click', async () => {
   const endpoint = serverEndpointInput.value.trim();
   const model = serverModelInput.value.trim();
   const apiKey = serverApiKeyInput.value.trim();
+  const disableThinkingForTranslation = serverNoThinkingInput.checked;
 
   const missing = [
     [name, '서버 이름', serverNameInput],
@@ -510,10 +520,10 @@ saveServerBtn.addEventListener('click', async () => {
   if (editingServerId) {
     const idx = aiServers.findIndex((s) => s.id === editingServerId);
     if (idx !== -1) {
-      aiServers[idx] = { ...aiServers[idx], name, endpoint, model, apiKey };
+      aiServers[idx] = { ...aiServers[idx], name, endpoint, model, apiKey, disableThinkingForTranslation };
     }
   } else {
-    aiServers.push({ id: crypto.randomUUID(), name, endpoint, model, apiKey });
+    aiServers.push({ id: crypto.randomUUID(), name, endpoint, model, apiKey, disableThinkingForTranslation });
   }
 
   await chrome.storage.local.set({ aiServers });

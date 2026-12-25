@@ -55,8 +55,11 @@
   // OpenAI 호환 chat/completions 호출.
   // 서버 주소와 API 키는 background가 저장소에서 직접 읽으므로 여기서는 서버 id만 넘긴다.
   // (https 페이지 → http AI 서버 요청의 혼합 콘텐츠 차단도 background 경유로 함께 우회)
-  async function chatWithAI(ai, messages) {
-    const resp = await callBackground({ action: 'aiChat', serverId: ai.serverId, messages });
+  // purpose: 'translate' | 'summarize' — 요청의 목적을 반드시 밝힌다.
+  //   서버별 "번역 시 thinking 끄기" 설정은 background가 'translate' 요청에만 적용한다.
+  async function chatWithAI(ai, messages, purpose) {
+    if (purpose !== 'translate' && purpose !== 'summarize') throw new Error('AI 요청의 목적이 지정되지 않았습니다.');
+    const resp = await callBackground({ action: 'aiChat', serverId: ai.serverId, messages, purpose });
     if (!resp?.success) throw new Error(resp?.error || 'AI 요청 실패');
     return resp.content || '';
   }
@@ -71,7 +74,7 @@
         content: `You are a translator. Translate each numbered line to ${langName}. Output ONLY the translated lines in the same [N] format. Do not add any explanation.`,
       },
       { role: 'user', content: numbered },
-    ]);
+    ], 'translate');
 
     const results = new Array(texts.length).fill('');
     // 모델이 [0], 0., (0), 0) 등 다양한 포맷으로 응답하더라도 파싱

@@ -149,6 +149,7 @@
     await waitFor(() => T.ai().length >= 1, 'AI 요청');
     assertEqual(T.ai()[0].messages[1].content.split('\n')[0], '[0] line 150', '재생 위치부터');
     assert(!JSON.stringify(T.ai()).includes('sk-secret'), 'API 키가 메시지에 실리면 안 됨');
+    assert(T.ai().every((m) => m.purpose === 'translate'), '자막 번역도 번역 요청임을 밝힌다');
     await waitFor(() => shown() === 'AI:line 150', 'AI 번역 표시');
     turnOff();
     await wait(150);

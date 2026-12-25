@@ -51,6 +51,95 @@
     assertEqual(JSON.parse(call.options.body), { model: 'gpt-x', messages: [{ role: 'user', content: 'hi' }] });
   });
 
+  // --- 번역 시 thinking 끄기 ---
+  const MSG = [{ role: 'user', content: 'hi' }];
+  const bodies = () => B.calls.map((c) => JSON.parse(c.options.body));
+  const plain = (model) => ({ model, messages: MSG });
+  const use = (...servers) => { B.calls.length = 0; B.store.aiServers = servers; B.respond = chatOk; };
+  const chat = (serverId, purpose) => B.send({ action: 'aiChat', serverId, messages: MSG, ...(purpose ? { purpose } : {}) });
+  const rejectWhen = (test) => async (_url, options) =>
+    test(JSON.parse(options.body)) ? { ok: false, status: 400, text: async () => 'Unrecognized request argument' } : chatOk();
+
+  test('thinking 끄기: 스위치가 꺼졌거나 값이 없는 예전 서버는 기존 요청 그대로', async () => {
+    use({ id: 'off', endpoint: 'http://off.test/v1', model: 'm', apiKey: '', disableThinkingForTranslation: false },
+        { id: 'legacy', endpoint: 'http://legacy.test/v1', model: 'm', apiKey: '' });
+    for (const id of ['off', 'legacy']) for (const purpose of ['translate', 'summarize', undefined]) await chat(id, purpose);
+    assertEqual(bodies(), Array(6).fill(plain('m')));
+  });
+
+  test('thinking 끄기: 켠 서버의 번역 요청에만 넣고, 요약·목적 없는 요청에는 넣지 않는다', async () => {
+    use({ id: 'on', endpoint: 'http://on.test/v1', model: 'm', apiKey: '', disableThinkingForTranslation: true });
+    await chat('on', 'translate');
+    await chat('on', 'summarize');
+    await chat('on');
+    assertEqual(bodies(), [
+      { ...plain('m'), reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } },
+      plain('m'),
+      plain('m'),
+    ]);
+  });
+
+  test('thinking 끄기: 서버마다 따로 적용된다', async () => {
+    use({ id: 'a', endpoint: 'http://a.test/v1', model: 'm', apiKey: '', disableThinkingForTranslation: true },
+        { id: 'b', endpoint: 'http://b.test/v1', model: 'm', apiKey: '', disableThinkingForTranslation: false });
+    await chat('a', 'translate');
+    await chat('b', 'translate');
+    assertEqual(bodies().map((b) => 'reasoning_effort' in b), [true, false]);
+  });
+
+  test('thinking 끄기: OpenAI·GitHub는 모델에 따라 값을 고르고, thinking 없는 모델에는 넣지 않는다', async () => {
+    const cases = [
+      ['https://api.openai.com/v1', 'gpt-4o-mini', undefined],
+      ['https://api.openai.com/v1', 'gpt-5-mini', 'minimal'],
+      ['https://api.openai.com/v1', 'gpt-5', 'minimal'],
+      ['https://api.openai.com/v1', 'gpt-5.1', 'none'],
+      ['https://api.openai.com/v1', 'o4-mini', 'low'],
+      ['https://models.github.ai/inference', 'gpt-4o-mini', undefined],
+      ['https://models.github.ai/inference', 'openai/gpt-5-mini', 'minimal'],
+    ];
+    for (const [endpoint, model, expected] of cases) {
+      use({ id: 's', endpoint, model, apiKey: 'k', disableThinkingForTranslation: true });
+      await chat('s', 'translate');
+      assertEqual(bodies(), [expected ? { ...plain(model), reasoning_effort: expected } : plain(model)], endpoint + ' ' + model);
+    }
+  });
+
+  test('thinking 끄기: 서버가 값을 거절하면 덜어 내고 다시 보내며, 통한 단계를 기억한다', async () => {
+    // chat_template_kwargs만 거절하는 서버 → reasoning_effort만으로 통한다
+    use({ id: 'strict', endpoint: 'http://strict.test/v1', model: 'm', apiKey: '', disableThinkingForTranslation: true });
+    B.respond = rejectWhen((body) => 'chat_template_kwargs' in body);
+    assertEqual(await chat('strict', 'translate'), { success: true, content: '안녕' });
+    assertEqual(bodies().map((b) => Object.keys(b).length), [4, 3], '두 번째에 성공');
+    B.calls.length = 0;
+    await chat('strict', 'translate');
+    assertEqual(bodies(), [{ ...plain('m'), reasoning_effort: 'none' }], '다음부터는 통한 값으로 한 번만');
+
+    // thinking 관련 값을 모두 거절하는 서버 → 기존 요청으로 번역은 된다
+    use({ id: 'none', endpoint: 'http://nosupport.test/v1', model: 'm', apiKey: '', disableThinkingForTranslation: true });
+    B.respond = rejectWhen((body) => 'reasoning_effort' in body);
+    assertEqual(await chat('none', 'translate'), { success: true, content: '안녕' }, '오류 없이 번역');
+    assertEqual(bodies().at(-1), plain('m'));
+    B.calls.length = 0;
+    await chat('none', 'translate');
+    assertEqual(bodies(), [plain('m')], '다음부터는 기존 요청 한 번만');
+  });
+
+  test('thinking 끄기: 다른 이유의 오류는 그대로 알리고, 400이 아니면 다시 보내지 않는다', async () => {
+    use({ id: 'down', endpoint: 'http://down.test/v1', model: 'm', apiKey: '', disableThinkingForTranslation: true });
+    B.respond = async () => ({ ok: false, status: 400, text: async () => 'No models loaded.' });
+    assertEqual(await chat('down', 'translate'), { success: false, error: 'AI API error: 400 No models loaded.' });
+    assertEqual(B.calls.length, 3, '단계를 모두 시도한 뒤 마지막 오류를 알림');
+    B.calls.length = 0;
+    B.respond = chatOk;
+    await chat('down', 'translate');
+    assertEqual(Object.keys(bodies()[0]).length, 4, '실패는 기억하지 않는다 — 서버가 살아나면 다시 1단계부터');
+
+    use({ id: 'auth', endpoint: 'http://auth.test/v1', model: 'm', apiKey: '', disableThinkingForTranslation: true });
+    B.respond = async () => ({ ok: false, status: 401, text: async () => 'bad key' });
+    assertEqual((await chat('auth', 'translate')).success, false);
+    assertEqual(B.calls.length, 1, '401은 재시도하지 않음');
+  });
+
   test('저장소를 확장 문맥 전용으로 제한한다', async () => {
     assertEqual(B.accessLevel, 'TRUSTED_CONTEXTS');
   });

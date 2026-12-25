@@ -346,6 +346,103 @@
     assertEqual(['presetGithub', 'presetOpenAI4o', 'presetOpenAI5'].map((id) => doc.getElementById(id).getAttribute('aria-pressed')), ['false', 'false', 'true']);
   });
 
+  test('thinking 스위치: 기본은 꺼짐, 서버마다 따로 저장하고 편집할 때 되살린다', async () => {
+    P.store = { aiServers: [{ ...SERVER }] }; // 저장값이 없는 예전 서버
+    let doc = await openPopup();
+    const sw = () => doc.getElementById('serverNoThinking');
+    const fill = (name) => {
+      doc.getElementById('serverName').value = name;
+      doc.getElementById('serverEndpoint').value = 'http://localhost:1234/v1';
+      doc.getElementById('serverModel').value = 'm';
+    };
+    doc.getElementById('addServerBtn').click();
+    assertEqual([sw().checked, sw().getAttribute('role')], [false, 'switch'], '새 서버는 꺼짐');
+    assertEqual(doc.getElementById(sw().getAttribute('aria-labelledby')).textContent, '번역 시 thinking 끄기');
+    assertEqual(doc.getElementById(sw().getAttribute('aria-describedby')).textContent, 'AI 요약에는 적용되지 않습니다.');
+    // 설명 글자를 눌러도 바뀐다
+    doc.getElementById('serverNoThinkingDesc').click();
+    assertEqual(sw().checked, true, '설명까지 눌림');
+    fill('A');
+    doc.getElementById('saveServerBtn').click();
+    await waitFor(() => P.store.aiServers.length === 2, 'A 저장');
+    doc.getElementById('addServerBtn').click();
+    assertEqual(sw().checked, false, '다음 새 서버는 다시 꺼짐에서 시작');
+    fill('B');
+    doc.getElementById('saveServerBtn').click();
+    await waitFor(() => P.store.aiServers.length === 3, 'B 저장');
+    assertEqual(P.store.aiServers.map((s) => [s.name, s.disableThinkingForTranslation]), [['Local LLM', undefined], ['A', true], ['B', false]]);
+
+    // 다시 열어도 서버별 값이 그대로
+    doc = await openPopup();
+    doc.getElementById('manageBtn').click();
+    const edit = (i) => doc.querySelectorAll('.server-item')[i].querySelector('.pill').click();
+    edit(0); assertEqual(sw().checked, false, '저장값이 없는 예전 서버는 꺼짐');
+    doc.querySelector('#viewServerForm .btn-back').click();
+    edit(1); assertEqual(sw().checked, true, 'A는 켜짐');
+    doc.querySelector('#viewServerForm .btn-back').click();
+    edit(2); assertEqual(sw().checked, false, 'B는 꺼짐');
+
+    // 바꾸고 취소(뒤로)하면 저장된 값이 유지된다
+    sw().click();
+    doc.querySelector('#viewServerForm .btn-back').click();
+    assertEqual(P.store.aiServers[2].disableThinkingForTranslation, false, '취소하면 저장 안 됨');
+    edit(2); assertEqual(sw().checked, false, '다시 열면 저장된 값');
+
+    // 예전 서버를 켜서 저장하면 다른 값은 그대로 두고 이 값만 더한다
+    doc.querySelector('#viewServerForm .btn-back').click();
+    edit(0); sw().click();
+    doc.getElementById('saveServerBtn').click();
+    await waitFor(() => P.store.aiServers[0].disableThinkingForTranslation === true, '예전 서버 저장');
+    assertEqual([P.store.aiServers[0].id, P.store.aiServers[0].apiKey, P.store.aiServers[1].disableThinkingForTranslation], ['s1', 'sk-secret', true]);
+  });
+
+  test('thinking 스위치: 프리셋을 바꾸거나 검증에 실패해도 입력 중인 값이 유지된다', async () => {
+    P.store = {};
+    const doc = await openPopup();
+    const sw = doc.getElementById('serverNoThinking');
+    doc.getElementById('addServerBtn').click();
+    sw.click();
+    for (const id of ['presetGithub', 'presetOpenAI4o', 'presetOpenAI5']) {
+      doc.getElementById(id).click();
+      assertEqual(sw.checked, true, id + ' 뒤에도 켜짐');
+    }
+    doc.getElementById('serverEndpoint').value = 'localhost:1234/v1';
+    doc.getElementById('saveServerBtn').click();
+    assertEqual(doc.getElementById('formStatus').textContent, 'http:// 또는 https://로 시작해야 합니다.');
+    assertEqual(sw.checked, true, '검증 실패 뒤에도 켜짐');
+    sw.click();
+    doc.getElementById('presetGithub').click();
+    assertEqual(sw.checked, false, '끈 값도 유지');
+  });
+
+  test('서버 폼: 280px에서 토큰 안내·긴 오류·스위치가 함께 보여도 저장 버튼에 닿을 수 있다', async () => {
+    P.store = {};
+    const doc = await openPopup();
+    const win = doc.defaultView;
+    doc.getElementById('addServerBtn').click();
+    doc.getElementById('presetGithub').click(); // GitHub 토큰 안내가 보이는 상태
+    doc.getElementById('serverName').value = '';
+    doc.getElementById('saveServerBtn').click(); // 오류 표시
+    const status = doc.getElementById('formStatus');
+    assert(status.classList.contains('show') && !doc.getElementById('patGuide').hidden, '전제: 오류와 토큰 안내가 함께 보임');
+    // 가장 긴 오류 문구(세 칸 모두 빔)와 같은 길이로 늘린다
+    status.append(' 서버 이름, 엔드포인트 URL, 모델을(를) 입력해 주세요. http:// 또는 https://로 시작해야 합니다.');
+    const form = doc.getElementById('viewServerForm');
+    const save = doc.getElementById('saveServerBtn');
+    const row = doc.querySelector('.switch-field');
+    const sw = doc.getElementById('serverNoThinking');
+    assertEqual([Math.round(sw.getBoundingClientRect().width), Math.round(sw.getBoundingClientRect().height)], [32, 18], '기존 스위치 크기');
+    assertEqual(Math.round(doc.body.getBoundingClientRect().width), 280, '팝업 너비');
+    assert(form.scrollWidth <= 280 && row.getBoundingClientRect().right <= 280, '가로로 넘치지 않음: ' + form.scrollWidth);
+    const order = [doc.getElementById('serverApiKey'), row, doc.getElementById('formStatus'), save].map((el) => el.getBoundingClientRect().top);
+    assert(order.every((y, i) => i === 0 || y > order[i - 1]), 'API 키 → 스위치 → 오류 → 저장 순서: ' + order.map(Math.round));
+    // 저장 버튼까지 스크롤해 닿을 수 있다 (팝업 높이 제한 600px)
+    save.scrollIntoView({ block: 'end' });
+    const r = save.getBoundingClientRect();
+    assert(r.bottom <= Math.min(win.innerHeight, 600) + 1 && r.top >= 0, '저장 버튼이 화면 안: ' + Math.round(r.top) + '~' + Math.round(r.bottom) + ' / ' + win.innerHeight);
+    assert(form.scrollHeight >= r.bottom, '폼 안에 있음');
+  });
+
   test('서버 편집·삭제: 키는 가려서 보이고, 선택한 서버를 지우면 Google 번역으로 돌아간다', async () => {
     P.store = { aiServers: [SERVER, { ...SERVER, id: 's2', name: '아주 긴 이름을 가진 사내 번역 서버 (테스트용 엔드포인트)' }], engine: 'ai:s1' };
     const doc = await openPopup();

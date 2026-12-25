@@ -291,7 +291,7 @@
       const summary = (await chatWithAI(ai, [
         { role: 'system', content: `You are a summarizer. Summarize the following page content concisely in ${langName}. Format your response in markdown: use "- " for bullet points, "**bold**" for emphasis, and "## " for section headers if needed. Be specific, not generic.` },
         { role: 'user', content: text },
-      ])) || '요약 결과 없음';
+      ], 'summarize')) || '요약 결과 없음';
 
       summaryCacheSet(url, summary);
       showSummaryCard(summary);
