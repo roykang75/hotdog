@@ -67,10 +67,16 @@
     let translatedCount = 0;
     let cachedCount = 0; // 그중 저장된 번역(캐시)으로 채운 수
 
+    // 번역할 문단 모두에 처음부터 "번역 중" 막대를 붙인다. 묶음(20개)을 시작할 때만 붙이면,
+    // 차례가 뒤인 문단은 한참 동안 아무 표시가 없어 번역이 안 되는 것처럼 보인다.
+    const allTexts = elements.map((el) => el.textContent.trim());
+    const allLoaders = elements.map((el) => addLoading(el));
+
+    try {
     for (let i = 0; i < elements.length; i += BATCH_SIZE) {
       const batch = elements.slice(i, i + BATCH_SIZE);
-      const texts = batch.map((el) => el.textContent.trim());
-      const loaders = batch.map((el) => addLoading(el));
+      const texts = allTexts.slice(i, i + BATCH_SIZE);
+      const loaders = allLoaders.slice(i, i + BATCH_SIZE);
 
       // 캐시 히트 먼저 처리
       const uncachedIndices = [];
@@ -116,6 +122,11 @@
           await Promise.all(promises);
         }
       }
+    }
+
+    } finally {
+      // 도중에 실패하면 아직 차례가 오지 않은 문단의 막대도 치운다 (성공했다면 남은 것이 없다)
+      for (const loader of allLoaders) loader.remove();
     }
 
     saveCache();

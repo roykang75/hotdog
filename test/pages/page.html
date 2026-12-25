@@ -311,6 +311,48 @@
     useAI();
   });
 
+  test('화면 순서대로 번역하고, 차례를 기다리는 문단에도 처음부터 번역 중 막대가 보인다 (Reddit 글 본문)', async () => {
+    await reset();
+    // 본문은 article 밖의 <p>, 댓글은 그 뒤의 article — 본문이 먼저 번역되어야 한다
+    const main = document.querySelector('main');
+    const body = document.createElement('div');
+    body.innerHTML = '<p class="post-body">So this is the post body, sitting above every comment on the page.</p>';
+    main.insertBefore(body, main.firstChild);
+    const comments = document.createElement('article');
+    comments.innerHTML = Array.from({ length: 30 }, (_, i) => `<p class="comment">Comment number ${i} says something long enough to be translated.</p>`).join('');
+    main.appendChild(comments);
+    useAI({ ...AI_SERVER, id: 'order', model: 'order-model' });
+    T.sent.length = 0;
+    let loadersAtFirstRequest = null;
+    T.onSend = (m) => {
+      if (m.action === 'aiChat' && loadersAtFirstRequest === null) {
+        loadersAtFirstRequest = [...document.querySelectorAll('.post-body, .comment')].filter((el) => el.querySelector('.hotdog-loading')).length;
+      }
+    };
+    const r = await T.send({ action: 'translate', targetLang: 'ko', engine: 'ai:order' });
+    T.onSend = null;
+    assertEqual(r.success, true);
+    assert(T.ai().length >= 2, '전제: 여러 묶음으로 나뉨');
+    assert(T.ai()[0].messages[1].content.includes('[0] So this is the post body'), '본문이 첫 묶음의 첫 줄: ' + T.ai()[0].messages[1].content.slice(0, 60));
+    assertEqual(loadersAtFirstRequest, 31, '첫 요청 시점에 본문과 댓글 30개 모두에 막대');
+    assertEqual(document.querySelectorAll('.hotdog-loading').length, 0, '끝나면 막대가 남지 않음');
+    assertEqual(document.querySelectorAll('.comment .hotdog-translation').length, 30);
+
+    // 도중에 실패해도 막대가 남지 않는다
+    await T.send({ action: 'remove' });
+    for (const p of comments.querySelectorAll('p')) p.firstChild.textContent += ' (edited)'; // 캐시를 피한다
+    const before = T.ai().length;
+    T.onSend = (m) => { if (m.action === 'aiChat' && T.ai().length - before >= 2) T.aiFail = true; };
+    const failed = await T.send({ action: 'translate', targetLang: 'ko', engine: 'ai:order' });
+    T.onSend = null; T.aiFail = false;
+    assertEqual(failed.success, false);
+    assertEqual(document.querySelectorAll('.hotdog-loading').length, 0, '실패 뒤 막대가 남지 않음');
+    await T.send({ action: 'remove' });
+    H.uiQuery('.hotdog-error-toast')?.remove();
+    body.remove(); comments.remove();
+    useAI();
+  });
+
   test('renderMarkdown은 HTML을 이스케이프한다', async () => {
     const html = H.renderMarkdown('# 제목\n- **굵게** <img src=x onerror=alert(1)>\n일반 `code`');
     assert(html.includes('<h2>제목</h2>') && html.includes('<strong>굵게</strong>') && html.includes('<code>code</code>'));

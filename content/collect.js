@@ -423,6 +423,15 @@
       collectBlockElements(document.body, elements, seen, { wholePage: true });
     }
 
+    // 화면에 놓인 순서대로 번역한다. 위 수집은 "아티클 영역 → 그 밖의 문단" 순이라, 그대로 두면
+    // 글 본문이 댓글 수백 개 뒤로 밀려 맨 나중에 번역된다 (Reddit: 댓글은 article, 본문은 그 밖의 <p>).
+    elements.sort((a, b) => {
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
+
     // 동일 출처 iframe 본문까지 확장.
     // 쇼핑몰 상품설명은 <iframe srcdoc>로 렌더링되는 경우가 많은데,
     // 콘텐츠 스크립트는 srcdoc/about:blank 프레임에 주입되지 않으므로
