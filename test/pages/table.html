@@ -9,6 +9,8 @@
 <body>
 <!-- article·main·#content도, p·h1도 없는 표 레이아웃 (옛 뉴스 목록 사이트 흉내) -->
 <center><table id="list"><tbody>
+<tr><td class="menu" colspan="2"><span class="pagetop"><b><a href="#">Hacker News</a></b> <a href="#">new</a> | <a href="#">past</a> | <a href="#">comments</a> | <a href="#">submit</a></span></td></tr>
+<tr><td></td><td class="login"><span><a href="#login">login</a></span></td></tr>
 <tr><td class="rank">1.</td><td class="title"><span class="titleline"><a href="#a">Open-source backers are organizing for a long fight</a></span></td></tr>
 <tr><td></td><td class="subtext">949 points by someone 7 hours ago | 347 comments</td></tr>
 <tr><td class="rank">2.</td><td class="title"><span class="titleline"><a href="#b">Getting started with open models on a laptop</a></span></td></tr>
@@ -39,6 +41,13 @@
     assertEqual(texts('td.score'), [null], '숫자뿐인 칸');
     const sent = T.sent.filter((m) => m.action === 'googleTranslate').map((m) => m.text);
     assert(!sent.some((t) => /^[\d.,\s]+$/.test(t)), '보낸 원문: ' + JSON.stringify(sent.filter((t) => t.length < 8)));
+  });
+
+  test('링크만 늘어선 상단 메뉴와 login 칸은 번역하지 않는다', async () => {
+    assertEqual(texts('td.menu'), [null], '메뉴');
+    assertEqual(texts('td.login'), [null], 'login');
+    // 링크가 여럿 섞여 있어도 링크 밖 글자가 있는 설명 줄은 번역한다
+    assert(texts('td.subtext').every(Boolean), '설명 줄');
   });
 
   test('한 칸에 번역문은 하나만 붙는다 (칸 안의 링크·SPAN을 따로 수집하지 않음)', async () => {

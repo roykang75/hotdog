@@ -113,6 +113,28 @@
     return /^[\x21-\x7E]+$/.test(text) && /[\/@_:#\\]|\w\.\w/.test(text);
   }
 
+  const TAG_LABEL_SELECTOR = '.tags, .tag, .tag-list, .taglist, [rel~="tag"]';
+
+  // 띄어쓰기로 낱말을 나누는 글은 글자 있는 낱말이 셋 이상이어야 문장으로 본다.
+  // 띄어쓰기 없이 쓰는 글(일본어·중국어·태국어 등)은 길이 기준만으로 충분하다.
+  const UNSPACED_SCRIPT = /[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff]/;
+  function looksLikeSentence(text) {
+    if (UNSPACED_SCRIPT.test(text)) return true;
+    return text.split(/\s+/).filter((word) => HAS_LETTER.test(word)).length >= 3;
+  }
+
+  // 글자가 전부 링크 안에 있는 요소라면 그 링크 수, 아니면 0.
+  // 링크만 늘어선 묶음(상단 메뉴, 태그 목록, 이동 경로)을 가려내는 데 쓴다.
+  const countLetters = (text) => (text.match(/\p{L}/gu) || []).length;
+  function linkOnlyCount(el) {
+    if (el.tagName === 'A') return 0;
+    const links = el.querySelectorAll('a');
+    if (links.length === 0) return 0;
+    let linkLetters = 0;
+    for (const link of links) linkLetters += countLetters(link.textContent);
+    return linkLetters >= countLetters(el.textContent) ? links.length : 0;
+  }
+
   // 요소 안에 화면에 보이는 글자가 하나라도 있는지.
   // 글자가 전부 스크린리더 전용 후손 안에 있는 요소(카드 전체를 덮는 링크 등)는,
   // 번역문을 붙이면 원문은 안 보이는데 번역문만 엉뚱한 자리에 나타난다.
@@ -133,7 +155,9 @@
     return false;
   }
 
-  function collectBlockElements(root, elements, seen) {
+  // wholePage: 컨테이너를 찾지 못해 본문 전체를 훑는 경우 — 메뉴·로그인 같은 UI 조각이
+  //            함께 들어오므로 조금 더 엄격하게 거른다.
+  function collectBlockElements(root, elements, seen, { wholePage = false } = {}) {
     // root가 iframe 문서에 속할 수 있으므로 소유 문서 기준으로 워커를 만든다
     const walker = (root.ownerDocument || document).createTreeWalker(
       root,
@@ -146,6 +170,8 @@
           if (node.closest?.('nav, footer, button, [role="navigation"], [role="button"]')) {
             return NodeFilter.FILTER_REJECT;
           }
+          // 태그·분류 표시도 UI다 (글 목록의 "security", "programming" 같은 꼬리표)
+          if (node.matches(TAG_LABEL_SELECTOR)) return NodeFilter.FILTER_REJECT;
           // 스크린리더 전용 숨김 요소는 번역하면 없던 텍스트가 나타나므로 제외
           if (isVisuallyHidden(node)) return NodeFilter.FILTER_REJECT;
 
@@ -155,8 +181,12 @@
 
           const text = node.textContent.trim();
           // DIV/인라인은 UI 파편 오수집 방지를 위해 더 엄격한 길이 기준
-          const minLen = (isDiv || isInline) ? 15 : 2;
+          // 접기 제목(SUMMARY)도 짧으면 문장이 아니라 여닫는 버튼의 이름이다 ("caches", "more")
+          const minLen = (isDiv || isInline || node.tagName === 'SUMMARY') ? 15 : 2;
           if (text.length < minLen) return NodeFilter.FILTER_SKIP;
+          // 인라인 요소는 문장일 때만 번역한다. 번역문은 블록으로 붙기 때문에, 한 줄에 나란히 놓인
+          // 조각("| 18 comments", "via someone")을 번역하면 그 줄이 중간에서 끊어진다.
+          if (isInline && !looksLikeSentence(text)) return NodeFilter.FILTER_SKIP;
           // 글자가 하나도 없는 조각(순번 "1.", 숫자·기호뿐인 칸)은 번역할 것이 없다
           if (!HAS_LETTER.test(text)) return NodeFilter.FILTER_SKIP;
           if (isIdentifierLike(text)) return NodeFilter.FILTER_SKIP;
@@ -192,6 +222,12 @@
 
           // 보이는 글자가 없는 요소는 번역하지 않는다 (비용이 있어 마지막에 검사)
           if (!hasVisibleText(node)) return NodeFilter.FILTER_SKIP;
+
+          // 링크만 셋 이상 늘어선 묶음은 본문이 아니라 메뉴다 (new | past | comments …)
+          const linkOnly = linkOnlyCount(node);
+          if (linkOnly >= 3) return NodeFilter.FILTER_SKIP;
+          // 본문 전체를 훑을 때는 짧은 링크 하나뿐인 칸(login 등)도 UI로 본다
+          if (wholePage && linkOnly >= 1 && text.length < 15) return NodeFilter.FILTER_SKIP;
 
           return NodeFilter.FILTER_ACCEPT;
         }
@@ -383,7 +419,7 @@
     // 위에서 아무것도 잡히지 않는다. 그때만 본문 전체를 대상으로 넓힌다 — 하나라도 잡힌 페이지의
     // 수집 결과는 그대로다.
     if (elements.length === 0 && document.body) {
-      collectBlockElements(document.body, elements, seen);
+      collectBlockElements(document.body, elements, seen, { wholePage: true });
     }
 
     // 동일 출처 iframe 본문까지 확장.

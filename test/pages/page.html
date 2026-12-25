@@ -475,6 +475,48 @@
     card.remove();
   });
 
+  test('한 줄에 나란히 놓인 UI 조각(태그, 접기 이름, 댓글 수)은 번역하지 않는다 (글 목록의 작성자 줄)', async () => {
+    await reset();
+    const item = document.createElement('div');
+    item.innerHTML = '<h2 class="link"><a href="#s">A small tool that keeps reading lists tidy</a></h2>'
+      + '<ul class="tags"><li><a class="tag" href="#t">security</a></li><li><a class="tag" href="#t2">programming</a></li></ul>'
+      + '<div class="byline"><span> via </span><a href="#u">someone</a> <time>2026-12-24 14:11:52</time>'
+      + '<details><summary>caches</summary><ul><li><a href="#a">Archive.org</a></li></ul></details>'
+      + '<span class="comments_label"><span> | </span><a href="#c">\n 18 comments\n </a></span>'
+      + '<span class="lead">This longer inline sentence is real prose and stays translated</span>'
+      + '<span class="ja">これは空白なしで書かれた日本語の文章です。翻訳されます。</span></div>'
+      + '<details><summary>Why we decided to rewrite the importer from scratch</summary></details>';
+    document.querySelector('article').appendChild(item);
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    const count = (selector) => item.querySelectorAll(selector + ' .hotdog-translation').length;
+    assertEqual(count('h2'), 1, '제목은 번역');
+    assertEqual(count('.tags'), 0, '태그');
+    assertEqual(count('.byline summary'), 0, '짧은 접기 이름');
+    assertEqual(count('.comments_label'), 0, '댓글 수 조각');
+    assertEqual(count('.lead'), 1, '인라인이어도 문장은 번역');
+    assertEqual(count('.ja'), 1, '띄어쓰기 없는 언어의 문장은 번역');
+    assertEqual(count('details:last-child summary'), 1, '문장인 접기 제목은 번역');
+    await T.send({ action: 'remove' });
+    item.remove();
+  });
+
+  test('줄바꿈이 금지된 영역의 번역문은 줄바꿈되어 옆으로 넘치지 않는다', async () => {
+    await reset();
+    const row = document.createElement('div');
+    row.style.cssText = 'width:200px';
+    row.innerHTML = '<p class="one-line" style="white-space:nowrap;margin:0">Posted in the weekly discussion thread about local models and tools</p>'
+      + '<p class="keeps-breaks" style="white-space:pre-wrap;margin:0">A second paragraph that keeps its own line break handling as is</p>';
+    document.querySelector('article').appendChild(row);
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    const one = row.querySelector('.one-line .hotdog-translation');
+    assertEqual(getComputedStyle(one).whiteSpace, 'normal');
+    assert(one.getBoundingClientRect().width <= 201, '부모 너비 안에 머묾: ' + one.getBoundingClientRect().width);
+    assert(one.getBoundingClientRect().height > 30, '여러 줄로 접힘');
+    assertEqual(getComputedStyle(row.querySelector('.keeps-breaks .hotdog-translation')).whiteSpace, 'pre-wrap', '줄바꿈을 살리는 영역은 그대로');
+    await T.send({ action: 'remove' });
+    row.remove();
+  });
+
   test('저장된 번역만 쓴 경우를 알려 준다 (cachedCount)', async () => {
     await reset();
     const first = await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });

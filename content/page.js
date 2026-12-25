@@ -34,10 +34,14 @@
     const translationEl = el.ownerDocument.createElement('span');
     translationEl.className = 'hotdog-translation';
     translationEl.textContent = translated;
+    // 줄바꿈이 금지된 한 줄짜리 영역에서는 번역문이 옆 요소 위로 넘쳐 겹친다 — 번역문만 줄바꿈을 허용한다.
+    // (pre-wrap 등 줄바꿈을 살리는 영역은 건드리지 않는다)
+    const view = el.ownerDocument.defaultView || window;
+    if (view.getComputedStyle(el).whiteSpace === 'nowrap') translationEl.style.whiteSpace = 'normal';
     loader.remove();
     if (el.tagName === 'LI') {
       // LI 내부 grid/flex 레이아웃을 무시하고 전체 너비로 표시
-      translationEl.style.cssText = 'display:block!important;grid-column:1/-1!important;width:100%!important;';
+      translationEl.style.cssText += 'display:block!important;grid-column:1/-1!important;width:100%!important;';
       el.appendChild(translationEl);
     } else {
       // 원문 요소 내부에 삽입하여, 요소 자체의 margin-bottom이

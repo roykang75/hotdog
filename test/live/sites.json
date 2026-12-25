@@ -4,6 +4,8 @@
   {"name": "mdn", "url": "https://developer.mozilla.org/en-US/docs/Web/API/MutationObserver", "minBlocks": 5},
   {"name": "bbc-news", "url": "https://www.bbc.com/news", "minBlocks": 10},
   {"name": "hacker-news", "url": "https://news.ycombinator.com/", "minBlocks": 10},
+  {"name": "arxiv-abs", "url": "https://arxiv.org/abs/1706.03762", "minBlocks": 3},
+  {"name": "lobsters", "url": "https://lobste.rs/", "minBlocks": 10},
   {"name": "guardian", "url": "https://www.theguardian.com/international", "minBlocks": 10},
   {"name": "python-docs", "url": "https://docs.python.org/3/tutorial/introduction.html", "minBlocks": 10},
   {"name": "wikipedia-ja", "url": "https://ja.wikipedia.org/wiki/%E3%83%9B%E3%83%83%E3%83%88%E3%83%89%E3%83%83%E3%82%B0", "minBlocks": 10},
