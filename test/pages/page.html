@@ -428,6 +428,21 @@
     container().style.bottom = '';
   });
 
+  test('표 칸 안에 글자 있는 DIV가 있어도 번역문은 한 번만 붙는다 (위키백과 정보 상자)', async () => {
+    await reset();
+    const box = document.createElement('table');
+    box.innerHTML = '<tbody><tr><td class="infobox-image"><span><img alt=""></span>'
+      + '<div class="infobox-caption">A typical hot dog with American mustard as a condiment</div></td></tr>'
+      + '<tr><th>Alternative names</th><td><div class="plainlist">Frankfurter and wiener are the usual alternative names in most regions</div></td></tr></tbody>';
+    document.querySelector('article').appendChild(box);
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    const cells = [...box.querySelectorAll('td')];
+    assertEqual(cells.map((td) => td.querySelectorAll('.hotdog-translation').length), [1, 1], '칸마다 번역문 하나');
+    assertEqual(cells[0].querySelector('.hotdog-translation').textContent, '번역:A typical hot dog with American mustard as a condiment');
+    await T.send({ action: 'remove' });
+    box.remove();
+  });
+
   test('저장된 번역만 쓴 경우를 알려 준다 (cachedCount)', async () => {
     await reset();
     const first = await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });

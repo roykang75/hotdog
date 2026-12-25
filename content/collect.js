@@ -102,6 +102,8 @@
     return false;
   }
 
+  const HAS_LETTER = /\p{L}/u;
+
   function collectBlockElements(root, elements, seen) {
     // root가 iframe 문서에 속할 수 있으므로 소유 문서 기준으로 워커를 만든다
     const walker = (root.ownerDocument || document).createTreeWalker(
@@ -126,6 +128,8 @@
           // DIV/인라인은 UI 파편 오수집 방지를 위해 더 엄격한 길이 기준
           const minLen = (isDiv || isInline) ? 15 : 2;
           if (text.length < minLen) return NodeFilter.FILTER_SKIP;
+          // 글자가 하나도 없는 조각(순번 "1.", 숫자·기호뿐인 칸)은 번역할 것이 없다
+          if (!HAS_LETTER.test(text)) return NodeFilter.FILTER_SKIP;
 
           // DIV는 자신의 직접 텍스트 노드가 있을 때만 수집 (버튼 그룹 등 자식 UI 래퍼 차단)
           if (isDiv) {
@@ -136,9 +140,11 @@
             if (!hasDirectText) return NodeFilter.FILTER_SKIP;
           }
 
-          // 인라인 요소는 조상이 이미 수집됐다면 중복 번역이 되므로 건너뛴다
-          // (P 안의 SPAN, 직접 텍스트를 가진 DIV 안의 SPAN 등)
-          if (isInline) {
+          // 인라인 요소와 DIV는 조상이 이미 수집됐다면 중복 번역이 되므로 건너뛴다
+          // (P 안의 SPAN, 직접 텍스트를 가진 DIV 안의 SPAN, 표 칸(TD) 안의 글자 있는 DIV 등.
+          //  블록 태그는 후손에 블록이 있으면 스스로 건너뛰지만 DIV는 그 검사 대상이 아니라서,
+          //  TD를 수집한 뒤 그 안의 DIV를 또 수집하면 같은 번역문이 두 번 붙는다)
+          if (isInline || isDiv) {
             for (let p = node.parentElement; p; p = p.parentElement) {
               if (seen.has(p)) return NodeFilter.FILTER_SKIP;
             }
@@ -339,6 +345,13 @@
     }
 
     collectFromDocument(document, elements, seen, false);
+
+    // article·main·#content 같은 컨테이너도, 문단·제목 태그도 없는 페이지(표로만 짠 옛 레이아웃 등)는
+    // 위에서 아무것도 잡히지 않는다. 그때만 본문 전체를 대상으로 넓힌다 — 하나라도 잡힌 페이지의
+    // 수집 결과는 그대로다.
+    if (elements.length === 0 && document.body) {
+      collectBlockElements(document.body, elements, seen);
+    }
 
     // 동일 출처 iframe 본문까지 확장.
     // 쇼핑몰 상품설명은 <iframe srcdoc>로 렌더링되는 경우가 많은데,

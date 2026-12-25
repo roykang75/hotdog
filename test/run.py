@@ -47,6 +47,7 @@ def wait_for_port(port, timeout=10):
 # 기다려 주지 않아서, 여기서는 페이지를 하나씩 따로 연다.
 PAGES = [
     ('페이지 번역 · 요약 · FAB', 'http://127.0.0.1:{port}/test/pages/page.html'),
+    ('표 레이아웃 페이지', 'http://127.0.0.1:{port}/test/pages/table.html'),
     ('팝업', 'http://127.0.0.1:{port}/test/pages/popup.html'),
     ('background.js', 'http://127.0.0.1:{port}/test/pages/background.html'),
     ('youtube-main.js', 'http://127.0.0.1:{port}/test/pages/ymain.html'),

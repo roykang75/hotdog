@@ -245,6 +245,7 @@ npx -y -p playwright-core node test/live/run.mjs --only=mdn,bbc-news
 | 페이지 | 대상 |
 |------|------|
 | `test/pages/page.html` | 페이지 번역, 요약, 캐시, FAB 상태·스위치, 선택 번역, Shadow DOM 격리 |
+| `test/pages/table.html` | 컨테이너·문단 태그가 없는 표 레이아웃 페이지의 번역 대상 수집 |
 | `test/pages/popup.html` | 팝업이 보내는 요청, 스위치, 서버 저장 |
 | `test/pages/background.html` | `background.js`의 AI/Google 호출, 키 처리, 에러 마스킹 |
 | `test/pages/ymain.html` | `youtube-main.js`의 자막 캡처와 json3/srv1/srv3 파싱 |
