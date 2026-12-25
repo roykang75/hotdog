@@ -462,6 +462,7 @@
       + '<span class="credit" style="display:flex;white-space:nowrap"><a class="author" href="#u">u/Detroit-Photography</a><time>2 hr. ago</time></span>'
       + '<a class="title" href="#post" style="display:block">Local AI now beats the best model from a year ago</a>'
       + '<a class="site" href="#s">https://example.com/a/long/path</a>'
+      + '<table><tbody><tr><td class="doi"><a href="#d">https://doi.org/10.48550/arXiv.1706.03762</a><div><button><span class="visually-hidden">Focus to learn more</span></button><div role="tooltip" style="display:none">arXiv-issued DOI via DataCite</div></div></td></tr></tbody></table>'
       + '<a class="mixed" href="#m" style="display:block"><span class="sr-only">Hidden prefix for readers</span> Visible text that should still be translated</a>';
     document.querySelector('article').appendChild(card);
     await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
@@ -471,6 +472,7 @@
     assertEqual(count('.site'), 0, '주소');
     assertEqual(count('.title'), 1, '보이는 제목은 번역');
     assertEqual(count('.mixed'), 1, '보이는 글자가 일부라도 있으면 번역');
+    assertEqual(count('.doi'), 0, '보이는 것이 주소뿐인 칸 (숨은 안내·버튼·툴팁 글자는 본문이 아님)');
     await T.send({ action: 'remove' });
     card.remove();
   });

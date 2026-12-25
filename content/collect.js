@@ -135,24 +135,22 @@
     return linkLetters >= countLetters(el.textContent) ? links.length : 0;
   }
 
-  // 요소 안에 화면에 보이는 글자가 하나라도 있는지.
-  // 글자가 전부 스크린리더 전용 후손 안에 있는 요소(카드 전체를 덮는 링크 등)는,
-  // 번역문을 붙이면 원문은 안 보이는데 번역문만 엉뚱한 자리에 나타난다.
-  function hasVisibleText(el) {
+  // 요소에서 화면에 보이는 본문 글자만 모은다.
+  // 스크린리더 전용 후손, 버튼, 툴팁 안의 글자는 뺀다 — 사용자가 읽는 본문이 아니다.
+  const NON_CONTENT_SELECTOR = 'button, [role="button"], [role="tooltip"], .hotdog-translation, .hotdog-loading';
+  function visibleText(el) {
     const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let out = '';
     let textNode;
     while ((textNode = walker.nextNode())) {
-      if (!HAS_LETTER.test(textNode.nodeValue)) continue;
-      let hidden = false;
+      if (!textNode.nodeValue.trim()) continue;
+      let skip = false;
       for (let p = textNode.parentElement; p && p !== el; p = p.parentElement) {
-        if (p.classList.contains('hotdog-translation') || p.classList.contains('hotdog-loading') || isVisuallyHidden(p)) {
-          hidden = true;
-          break;
-        }
+        if (p.matches(NON_CONTENT_SELECTOR) || isVisuallyHidden(p)) { skip = true; break; }
       }
-      if (!hidden) return true;
+      if (!skip) out += textNode.nodeValue + ' ';
     }
-    return false;
+    return out.trim();
   }
 
   // wholePage: 컨테이너를 찾지 못해 본문 전체를 훑는 경우 — 메뉴·로그인 같은 UI 조각이
@@ -220,8 +218,11 @@
           // 이미 번역된 요소 건너뛰기
           if (alreadyTranslated(node)) return NodeFilter.FILTER_SKIP;
 
-          // 보이는 글자가 없는 요소는 번역하지 않는다 (비용이 있어 마지막에 검사)
-          if (!hasVisibleText(node)) return NodeFilter.FILTER_SKIP;
+          // 보이는 본문 글자가 없거나(카드 전체를 덮는 링크 — 번역문만 엉뚱한 자리에 나타난다),
+          // 보이는 것이 식별자뿐인 요소(주소 옆에 숨은 안내 글자가 딸린 칸)는 번역하지 않는다.
+          // (비용이 있어 마지막에 검사)
+          const shown = visibleText(node);
+          if (!HAS_LETTER.test(shown) || isIdentifierLike(shown)) return NodeFilter.FILTER_SKIP;
 
           // 링크만 셋 이상 늘어선 묶음은 본문이 아니라 메뉴다 (new | past | comments …)
           const linkOnly = linkOnlyCount(node);
