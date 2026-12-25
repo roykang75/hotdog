@@ -276,11 +276,17 @@
     }).catch(() => applyFabVisibility()); // 설정을 못 읽어도 기본값(표시)으로 보이게
 
     // 창 크기가 바뀌면 화면 밖으로 밀려나지 않게 다시 맞춘다
-    window.addEventListener('resize', () => {
-      const style = getComputedStyle(fabContainer);
-      if (style.display === 'none') return;
-      applyPosition(fabContainer, parseFloat(style.right) || 0, parseFloat(style.bottom) || 0);
-    });
+    window.addEventListener('resize', refitFab);
+  }
+
+  // 지금 창 크기에 맞춰 FAB을 화면 안으로 (여러 번 불러도 결과가 같다).
+  // 요약창이 FAB과의 겹침을 보기 전에도 부른다.
+  function refitFab() {
+    const container = uiQuery('.hotdog-fab-container');
+    if (!container) return;
+    const style = getComputedStyle(container);
+    if (style.display === 'none') return;
+    applyPosition(container, parseFloat(style.right) || 0, parseFloat(style.bottom) || 0);
   }
 
   function toggleTranslationVisibility() {
@@ -304,6 +310,6 @@
   }
 
   Object.assign(H, {
-    initFab, setFabVisible, isFabHiddenSite, initKeyboardShortcuts,
+    initFab, setFabVisible, isFabHiddenSite, initKeyboardShortcuts, refitFab,
   });
 })();

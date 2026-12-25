@@ -67,29 +67,64 @@
     return html;
   }
 
-  // 요약창을 FAB과 겹치지 않는 자리에 둔다: FAB 옆(페이지 안쪽), 아래쪽을 FAB에 맞춘다.
-  // FAB이 꺼져 있으면 오른쪽 아래 기본 자리를 쓴다 (CSS 기본값).
-  function placeSummaryCard(card) {
+  // 보이는 FAB의 자리 (없거나 꺼져 있으면 null)
+  function visibleFabRect() {
     const fab = uiQuery('.hotdog-fab-container');
-    const fabRect = fab && getComputedStyle(fab).display !== 'none' ? fab.getBoundingClientRect() : null;
-    if (!fabRect || fabRect.width === 0) return;
+    if (!fab || getComputedStyle(fab).display === 'none') return null;
+    const rect = fab.getBoundingClientRect();
+    return rect.width > 0 ? rect : null;
+  }
+
+  function overlapsFab(card) {
+    const fab = visibleFabRect();
+    if (!fab) return false;
+    const rect = card.getBoundingClientRect();
+    return rect.left < fab.right && rect.right > fab.left && rect.top < fab.bottom && rect.bottom > fab.top;
+  }
+
+  // 요약창을 FAB과 겹치지 않는 자리에 둔다.
+  //   ① FAB 옆(왼쪽, 자리가 없으면 오른쪽)에 아래쪽을 FAB에 맞춰서
+  //   ② 좌우에 자리가 없으면 FAB 위(없으면 아래)
+  //   ③ 위아래도 모자라면 요약창 높이를 줄인다 — 머리줄(복사·닫기)은 남고 본문만 스크롤된다
+  // FAB이 꺼져 있으면 오른쪽 아래 기본 자리를 쓴다 (CSS 기본값).
+  const SUMMARY_MIN_HEIGHT = 120; // 머리줄 + 본문 두세 줄
+  function placeSummaryCard(card) {
+    card.style.maxHeight = ''; // 전에 줄였던 높이는 풀고 다시 잰다
+    const fabRect = visibleFabRect();
+    if (!fabRect) return;
 
     const margin = 10;
-    const gap = 20;
-    const { width, height } = card.getBoundingClientRect();
+    const sideGap = 20;
+    const stackGap = 12;
+    const width = card.offsetWidth;   // 여는 애니메이션의 변형과 무관한 크기
+    const height = card.offsetHeight;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
+    const clampTop = (top, h) => Math.max(margin, Math.min(vh - margin - h, top));
 
-    let left = fabRect.left - gap - width;               // FAB 왼쪽
-    if (left < margin) left = fabRect.right + gap;        // 자리가 없으면 오른쪽
-    let top = Math.min(fabRect.bottom, vh - margin) - height;
-    if (left + width > vw - margin) {
-      // 좁은 화면: 양옆에 둘 수 없으면 FAB 위쪽(없으면 아래쪽)에 둔다
-      left = Math.max(margin, vw - margin - width);
-      top = fabRect.top - gap - height;
-      if (top < margin) top = fabRect.bottom + gap;
+    let left;
+    let top;
+    if (fabRect.left - sideGap - width >= margin) {
+      left = fabRect.left - sideGap - width;
+      top = clampTop(Math.min(fabRect.bottom, vh - margin) - height, height);
+    } else if (fabRect.right + sideGap + width <= vw - margin) {
+      left = fabRect.right + sideGap;
+      top = clampTop(Math.min(fabRect.bottom, vh - margin) - height, height);
+    } else {
+      left = Math.max(margin, Math.min(vw - margin - width, fabRect.right - width));
+      const above = fabRect.top - stackGap - margin;
+      const below = vh - margin - fabRect.bottom - stackGap;
+      if (height <= above) {
+        top = fabRect.top - stackGap - height;
+      } else if (height <= below) {
+        top = fabRect.bottom + stackGap;
+      } else {
+        const useAbove = above >= below;
+        const fitted = Math.min(height, Math.max(SUMMARY_MIN_HEIGHT, useAbove ? above : below));
+        card.style.maxHeight = fitted + 'px';
+        top = useAbove ? Math.max(margin, fabRect.top - stackGap - fitted) : fabRect.bottom + stackGap;
+      }
     }
-    top = Math.max(margin, Math.min(vh - margin - height, top));
 
     card.style.left = Math.round(left) + 'px';
     card.style.top = Math.round(top) + 'px';
@@ -97,13 +132,23 @@
     card.style.bottom = 'auto';
   }
 
-  // 창이 작아져도 열려 있는 요약창이 화면 밖에 남지 않게 한다
+  // 창 크기가 바뀌면: 화면 밖에 남지 않게 하고, FAB과 겹치게 됐을 때만 다시 배치한다.
+  // (겹치지 않으면 사용자가 끌어다 놓은 자리를 그대로 둔다)
   window.addEventListener('resize', () => {
     const card = uiQuery('.hotdog-summary-card');
-    if (!card || !card.style.left) return; // CSS 기본 자리(오른쪽 아래)는 스스로 따라온다
-    const rect = card.getBoundingClientRect();
-    card.style.left = Math.max(0, Math.min(window.innerWidth - rect.width, rect.left)) + 'px';
-    card.style.top = Math.max(0, Math.min(window.innerHeight - rect.height, rect.top)) + 'px';
+    if (!card) return;
+    H.refitFab?.(); // FAB이 먼저 새 창 크기에 맞춰진 뒤에 겹침을 본다
+    // 좁아서 줄였던 높이는 풀고 다시 본다 (여전히 모자라면 아래 겹침 검사에서 다시 줄어든다)
+    card.style.maxHeight = '';
+    if (card.style.left) { // CSS 기본 자리(오른쪽 아래)는 스스로 따라온다
+      // 놓인 자리는 style 값으로 읽는다 — 화면 좌표(getBoundingClientRect)는 여는 애니메이션 도중이면
+      // 그 이동분이 섞여, 다시 써넣을 때 자리가 조금씩 밀린다
+      const left = parseFloat(card.style.left) || 0;
+      const top = parseFloat(card.style.top) || 0;
+      card.style.left = Math.max(0, Math.min(window.innerWidth - card.offsetWidth, left)) + 'px';
+      card.style.top = Math.max(0, Math.min(window.innerHeight - card.offsetHeight, top)) + 'px';
+    }
+    if (overlapsFab(card)) placeSummaryCard(card);
   });
 
   // kind: 'result'(마크다운 요약) | 'info'(AI 미설정 안내) | 'error'(실패)

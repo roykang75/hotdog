@@ -487,6 +487,34 @@
     card.remove();
   });
 
+  test('요약창: 창 크기가 바뀐 뒤 FAB과 겹치면 비키고, 겹치지 않으면 놓인 자리를 지킨다', async () => {
+    H.showSummaryCard('# 제목\n\n' + Array.from({ length: 3 }, (_, i) => `- 항목 ${i}`).join('\n'));
+    const card = H.uiQuery('.hotdog-summary-card');
+    const overlaps = () => {
+      const a = card.getBoundingClientRect();
+      const b = container().getBoundingClientRect();
+      return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    };
+    // 창이 줄어 요약창이 FAB 위로 밀려온 상황
+    const fabRect = container().getBoundingClientRect();
+    card.style.left = (fabRect.right - 300) + 'px';
+    card.style.top = (fabRect.top - 40) + 'px';
+    assert(overlaps(), '전제: 겹친 상태');
+    window.dispatchEvent(new Event('resize'));
+    assert(!overlaps(), '겹침이 남음');
+    const rect = card.getBoundingClientRect();
+    assert(rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight, '화면 밖');
+    // 겹치지 않는 자리에 끌어다 놓은 것은 건드리지 않는다
+    const fabNow = container().getBoundingClientRect();
+    const free = (fabNow.left > innerWidth / 2 ? 12 : innerWidth - 332) + 'px'; // FAB 반대편
+    card.style.left = free;
+    card.style.top = '14px';
+    assert(!overlaps(), '전제: 겹치지 않는 자리');
+    window.dispatchEvent(new Event('resize'));
+    assertEqual([card.style.left, card.style.top], [free, '14px'], '놓인 자리 유지');
+    card.remove();
+  });
+
   test('요약 실패는 요약창에 오류로 표시한다 (FAB 경로)', async () => {
     await reset();
     history.replaceState(null, '', '?sumerr=' + Date.now());
