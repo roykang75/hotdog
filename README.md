@@ -7,6 +7,8 @@ Google 번역과 OpenAI 호환 API(GPT, Ollama, LM Studio 등)를 지원하며, 
 ## 주요 기능
 
 - **웹 페이지 번역**: 제목, 본문, 댓글 등 페이지 텍스트를 선택한 언어로 번역 (원문 아래에 번역문 병기)
+  - 화면에 보이는 순서대로 위에서부터 번역하고, 번역할 곳마다 처음부터 **번역 중 막대**를 표시
+  - 메뉴·태그·사용자 이름·주소처럼 문장이 아닌 UI 조각과 화면에 보이지 않는 글자는 번역하지 않음
 - **Gmail 번역**: 이메일 제목, 본문, 목록 뷰 번역
 - **YouTube 자막 번역**: 영상 플레이어 위에 번역된 자막을 실시간 오버레이로 표시
 - **선택 번역**: 텍스트를 드래그하면 툴팁으로 번역 표시 (전체 번역 캐시 공유)
@@ -86,11 +88,14 @@ hotdog/
 
 1. `youtube-main.js`가 `document_start`에 MAIN world에서 `fetch`/`XHR`을 인터셉트
 2. YouTube 플레이어가 자막(timedtext)을 로드하면 데이터 자동 캡처 (자막 데이터만 읽음)
-3. 페이지 진입 시 자막 **사전 로딩** (버튼 클릭 전에 미리 준비)
-4. 사용자가 컨트롤 바의 🌭 버튼 클릭
+3. 페이지 진입 시 자막 **사전 로딩** — 이때는 플레이어를 건드리지 않고, 이미 받은 자막이나 직접 받을 수 있는 자막만 준비
+4. 사용자가 컨트롤 바의 🌭 버튼에 마우스를 올리거나 클릭
+   - 아직 자막이 없으면 YouTube 자막을 **화면에서 숨긴 채** 잠깐 켜서 데이터를 받고 바로 끈다 (자동 생성 자막은 이 방법으로만 받을 수 있다)
+   - 켜기 전의 YouTube 자막 설정을 그대로 되돌리므로, 새로고침 뒤에 YouTube 자막이 켜져 있지 않다
+   - 사용자가 이미 CC를 켜 둔 영상은 건드리지 않고 받은 자막을 그대로 쓴다
 5. 자막 세그먼트 병합 → 오버레이 즉시 표시 (원본)
-6. 백그라운드에서 점진적 번역 → 번역 자막으로 자동 전환
-7. CC가 꺼져 있어도 `ytInitialPlayerResponse` 폴백으로 자막 로드
+6. 백그라운드에서 점진적 번역 (재생 위치부터) → 번역 자막으로 자동 전환
+7. 자막이 없는 영상은 기다리지 않고 바로 안내
 
 ### 번역·요약 호출 흐름
 
@@ -154,8 +159,9 @@ FAB · 단축키 ─────────────────────
 ### 웹 페이지 번역
 
 1. 번역할 웹 페이지에서 **플로팅 🌭 버튼**을 클릭한다. (또는 툴바 아이콘 → 번역, 또는 `Alt+Shift+T`)
-2. 번역이 완료되면 다시 클릭하여 원본으로 되돌린다.
-3. 팝업에서 번역 엔진과 언어를 변경할 수 있다. 현재 탭에 번역이 있으면 팝업의 **페이지 번역** 버튼이 **번역 제거**로 바뀐다.
+2. 번역할 곳마다 회색 **번역 중 막대**가 먼저 나타나고, 위에서부터 차례로 번역문으로 바뀐다.
+3. 번역이 완료되면 다시 클릭하여 원본으로 되돌린다.
+4. 팝업에서 번역 엔진과 언어를 변경할 수 있다. 현재 탭에 번역이 있으면 팝업의 **페이지 번역** 버튼이 **번역 제거**로 바뀐다.
 
 ### 선택 번역
 
@@ -165,9 +171,10 @@ FAB · 단축키 ─────────────────────
 ### YouTube 자막 번역
 
 1. YouTube 영상 페이지에서 컨트롤 바의 **🌭 버튼**을 클릭한다.
-2. CC가 꺼져 있어도 자동으로 자막을 로드한다.
+2. CC가 꺼져 있어도 자동으로 자막을 로드한다. YouTube 자막(CC) 설정은 바꾸지 않는다.
 3. 원본 자막이 즉시 표시되고, 점진적으로 번역된 자막으로 전환된다.
 4. 다시 버튼을 클릭하면 자막 오버레이가 제거된다.
+5. 자막이 없는 영상에서는 번역할 자막이 없다고 바로 알려 준다.
 
 ### Gmail 번역
 
@@ -205,6 +212,7 @@ FAB · 단축키 ─────────────────────
 4. 서버 이름, Endpoint URL, Model, API Key를 입력하고 **저장**한다.
 
 OpenAI 호환 API(`/v1/chat/completions`)를 지원하는 서비스라면 모두 사용 가능하다 (OpenAI, Ollama, LM Studio, vLLM 등).
+로컬/사내 서버의 `http://` 엔드포인트도 사용할 수 있다. Endpoint는 base URL(예: `http://localhost:1234/v1`)을 입력한다.
 
 #### 번역 시 thinking 끄기
 
@@ -221,7 +229,6 @@ OpenAI 호환 API(`/v1/chat/completions`)를 지원하는 서비스라면 모두
 | 그 밖의 서버 (LM Studio, Ollama, vLLM, llama.cpp 등) | `reasoning_effort: "none"` + `chat_template_kwargs.enable_thinking: false` |
 
 서버가 이 값을 거절하면(400·422) 값을 하나씩 덜어 내며 다시 보내고, 끝내 받아 주지 않으면 스위치를 끈 것과 같은 요청으로 번역한다. 통한 방식은 브라우저를 닫을 때까지 기억한다. 값을 조용히 무시하는 서버에서는 오류 없이 thinking이 켜진 채로 번역된다.
-로컬/사내 서버의 `http://` 엔드포인트도 사용할 수 있다. Endpoint는 base URL(예: `http://localhost:1234/v1`)을 입력한다.
 
 ## 빌드
 
@@ -243,6 +250,17 @@ python3 test/server.py          # 눈으로 보며 돌릴 때: 기본 포트 876
 
 `main`에 푸시하거나 PR을 열면 GitHub Actions(`.github/workflows/test.yml`)가 `test/run.py`를 실행한다.
 
+| 페이지 | 대상 |
+|------|------|
+| `test/pages/page.html` | 페이지 번역(대상 수집·제외 규칙, 번역 순서, 번역 중 막대), 요약, 캐시, FAB 상태·스위치, 선택 번역, Shadow DOM 격리 |
+| `test/pages/table.html` | 컨테이너·문단 태그가 없는 표 레이아웃 페이지의 번역 대상 수집 |
+| `test/pages/popup.html` | 팝업이 보내는 요청, 스위치, 서버 저장, thinking 스위치 |
+| `test/pages/background.html` | `background.js`의 AI/Google 호출, 키 처리, 에러 마스킹, thinking 끄기 값과 재시도 |
+| `test/pages/ymain.html` | `youtube-main.js`의 자막 캡처(숨긴 채 켜기, 설정 복원)와 json3/srv1/srv3 파싱 |
+| `test/pages/watch.html` | YouTube 자막 번역 (사전 로딩, 재생 위치 우선, 취소, 캐시) — `http://youtube.com.localhost:8765/watch?v=test` 로 열린다 |
+
+대역 위에서 도는 테스트라 실제 확장 권한, 실제 YouTube/Gmail 화면, 실제 AI 서버와의 동작은 확인하지 못한다. 그 부분은 확장을 로드해서 직접 확인한다.
+
 ### 실사이트 점검
 
 위 테스트는 만든 페이지에서만 돈다. 실제 공개 사이트에서 번역 → 제거가 도는지는 따로 점검한다. 사이트 개편이나 접속 차단으로도 실패하므로 **통과 기준이 아니며**, 보고서만 남긴다 (CI에서 돌리지 않는다).
@@ -253,21 +271,10 @@ npx -y -p playwright-core node test/live/run.mjs --engine=google # 실제 Google
 npx -y -p playwright-core node test/live/run.mjs --only=mdn,bbc-news
 ```
 
-- 대상은 `test/live/sites.json`에 있다 (로그인 없이 열리는 페이지만. Gmail 같은 개인 페이지는 넣지 않는다).
+- 대상은 `test/live/sites.json`에 있다 — Wikipedia(영·일·중), GitHub, MDN, BBC, Guardian, Hacker News, Lobsters, arXiv, Python 문서, YouTube 12곳 (로그인 없이 열리는 페이지만. Gmail 같은 개인 페이지는 넣지 않는다).
 - 사이트마다 확인하는 것: content script 로드, FAB과 그림 표시, 번역 블록 수, 같은 번역문 중복, 가로 스크롤 발생, 제거 뒤 남은 요소, 확장 콘솔 오류, YouTube 플레이어 버튼.
 - 결과는 `통과 / 실패 / 차단`으로 나뉜다. 차단은 사이트가 자동 접속을 막은 것으로 확장 문제가 아니다.
 - 보고서와 스크린샷은 `.playwright-mcp/live/<날짜시각>/`에 남는다. Chromium이 없으면 `npx playwright install chromium`.
-
-| 페이지 | 대상 |
-|------|------|
-| `test/pages/page.html` | 페이지 번역, 요약, 캐시, FAB 상태·스위치, 선택 번역, Shadow DOM 격리 |
-| `test/pages/table.html` | 컨테이너·문단 태그가 없는 표 레이아웃 페이지의 번역 대상 수집 |
-| `test/pages/popup.html` | 팝업이 보내는 요청, 스위치, 서버 저장 |
-| `test/pages/background.html` | `background.js`의 AI/Google 호출, 키 처리, 에러 마스킹 |
-| `test/pages/ymain.html` | `youtube-main.js`의 자막 캡처와 json3/srv1/srv3 파싱 |
-| `test/pages/watch.html` | YouTube 자막 번역 (재생 위치 우선, 취소, 캐시) — `http://youtube.com.localhost:8765/watch?v=test` 로 열린다 |
-
-대역 위에서 도는 테스트라 실제 확장 권한, 실제 YouTube/Gmail 화면, 실제 AI 서버와의 동작은 확인하지 못한다. 그 부분은 확장을 로드해서 직접 확인한다.
 
 ## 개인정보처리방침
 
