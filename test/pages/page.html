@@ -491,7 +491,9 @@
     assertEqual(toast.querySelector('.hotdog-error-toast-text').innerHTML, '번역에 실패했습니다.\n&lt;b&gt;네트워크&lt;/b&gt; 연결을 확인하세요.', '문자열은 마크업으로 해석되지 않음');
     assertEqual(toast.querySelector('button').getAttribute('aria-label'), '닫기');
     const rect = toast.getBoundingClientRect();
-    assert(rect.width <= 360 && Math.abs(rect.left + rect.width / 2 - innerWidth / 2) < 2, '최대 360px, 가운데');
+    // 가운데의 기준은 스크롤바를 뺀 화면 너비다 (innerWidth는 스크롤바를 포함해, 페이지가 길어지면 7px쯤 어긋난다)
+    const viewportWidth = document.documentElement.clientWidth;
+    assert(rect.width <= 360 && Math.abs(rect.left + rect.width / 2 - viewportWidth / 2) < 2, '최대 360px, 가운데');
     toast.querySelector('button').click();
     assert(!H.uiQuery('.hotdog-error-toast'), '닫힘');
   });
