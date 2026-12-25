@@ -443,6 +443,38 @@
     box.remove();
   });
 
+  test('보이는 글자가 없는 링크와 사용자 이름은 번역하지 않는다 (Reddit 글 카드)', async () => {
+    await reset();
+    // Reddit처럼: 숨김 스타일이 Shadow DOM 안에 있는 스크린리더 전용 커스텀 엘리먼트
+    if (!customElements.get('faceplate-screen-reader-content')) {
+      customElements.define('faceplate-screen-reader-content', class extends HTMLElement {
+        constructor() {
+          super();
+          this.attachShadow({ mode: 'open' }).innerHTML =
+            '<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)"><slot></slot></span>';
+        }
+      });
+    }
+    const card = document.createElement('div');
+    card.style.position = 'relative';
+    card.innerHTML =
+      '<a class="overlay" href="#post" style="position:absolute;inset:0"><faceplate-screen-reader-content>Local AI now beats the best model from a year ago</faceplate-screen-reader-content></a>'
+      + '<span class="credit" style="display:flex;white-space:nowrap"><a class="author" href="#u">u/Detroit-Photography</a><time>2 hr. ago</time></span>'
+      + '<a class="title" href="#post" style="display:block">Local AI now beats the best model from a year ago</a>'
+      + '<a class="site" href="#s">https://example.com/a/long/path</a>'
+      + '<a class="mixed" href="#m" style="display:block"><span class="sr-only">Hidden prefix for readers</span> Visible text that should still be translated</a>';
+    document.querySelector('article').appendChild(card);
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    const count = (selector) => card.querySelectorAll(selector + ' .hotdog-translation').length;
+    assertEqual(count('.overlay'), 0, '글자가 전부 숨겨진 덮개 링크');
+    assertEqual(count('.author'), 0, '사용자 이름');
+    assertEqual(count('.site'), 0, '주소');
+    assertEqual(count('.title'), 1, '보이는 제목은 번역');
+    assertEqual(count('.mixed'), 1, '보이는 글자가 일부라도 있으면 번역');
+    await T.send({ action: 'remove' });
+    card.remove();
+  });
+
   test('저장된 번역만 쓴 경우를 알려 준다 (cachedCount)', async () => {
     await reset();
     const first = await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });

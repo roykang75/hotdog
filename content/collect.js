@@ -90,6 +90,9 @@
     const cn = typeof el.className === 'string' ? el.className : '';
     if (/\b(sr-only|visually-hidden|visuallyhidden|screen-reader)\b/i.test(cn)) return true;
     if (/InternalVisuallyHidden|ScreenReaderHeading/.test(cn)) return true;
+    // 스크린리더 전용 커스텀 엘리먼트 (Reddit의 <faceplate-screen-reader-content> 등 —
+    // 숨김 스타일이 Shadow DOM 안에 있어 클래스로는 알 수 없다)
+    if (/SCREEN-READER|VISUALLY-HIDDEN|SR-ONLY/.test(el.tagName)) return true;
     // display:contents 래퍼는 자기 박스가 없어 rect가 0x0이지만 자식은 정상 렌더링된다.
     // 여기서 숨김으로 오판하면 하위 트리 전체가 REJECT되어 통째로 번역에서 빠진다.
     // (예: 반응형 레이아웃용 래퍼 — 모바일에서만 블록, PC에서는 display:contents)
@@ -103,6 +106,32 @@
   }
 
   const HAS_LETTER = /\p{L}/u;
+
+  // 문장이 아니라 식별자인 한 덩어리 글자 (u/someone, @handle, example.com/path, snake_case_name)
+  // — 번역할 것이 없고, 번역기가 억지로 옮기면 이름이 바뀐다
+  function isIdentifierLike(text) {
+    return /^[\x21-\x7E]+$/.test(text) && /[\/@_:#\\]|\w\.\w/.test(text);
+  }
+
+  // 요소 안에 화면에 보이는 글자가 하나라도 있는지.
+  // 글자가 전부 스크린리더 전용 후손 안에 있는 요소(카드 전체를 덮는 링크 등)는,
+  // 번역문을 붙이면 원문은 안 보이는데 번역문만 엉뚱한 자리에 나타난다.
+  function hasVisibleText(el) {
+    const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let textNode;
+    while ((textNode = walker.nextNode())) {
+      if (!HAS_LETTER.test(textNode.nodeValue)) continue;
+      let hidden = false;
+      for (let p = textNode.parentElement; p && p !== el; p = p.parentElement) {
+        if (p.classList.contains('hotdog-translation') || p.classList.contains('hotdog-loading') || isVisuallyHidden(p)) {
+          hidden = true;
+          break;
+        }
+      }
+      if (!hidden) return true;
+    }
+    return false;
+  }
 
   function collectBlockElements(root, elements, seen) {
     // root가 iframe 문서에 속할 수 있으므로 소유 문서 기준으로 워커를 만든다
@@ -130,6 +159,7 @@
           if (text.length < minLen) return NodeFilter.FILTER_SKIP;
           // 글자가 하나도 없는 조각(순번 "1.", 숫자·기호뿐인 칸)은 번역할 것이 없다
           if (!HAS_LETTER.test(text)) return NodeFilter.FILTER_SKIP;
+          if (isIdentifierLike(text)) return NodeFilter.FILTER_SKIP;
 
           // DIV는 자신의 직접 텍스트 노드가 있을 때만 수집 (버튼 그룹 등 자식 UI 래퍼 차단)
           if (isDiv) {
@@ -159,6 +189,9 @@
 
           // 이미 번역된 요소 건너뛰기
           if (alreadyTranslated(node)) return NodeFilter.FILTER_SKIP;
+
+          // 보이는 글자가 없는 요소는 번역하지 않는다 (비용이 있어 마지막에 검사)
+          if (!hasVisibleText(node)) return NodeFilter.FILTER_SKIP;
 
           return NodeFilter.FILTER_ACCEPT;
         }
