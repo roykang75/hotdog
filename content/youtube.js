@@ -306,9 +306,14 @@
 
   // ===== YouTube 플레이어 번역 버튼 =====
 
-  const YT_ICON_DEFAULT = '<svg viewBox="0 0 36 36" width="36" height="36"><text x="14" y="18" text-anchor="middle" font-size="18">🌭</text></svg>';
-  const YT_ICON_ACTIVE = '<svg viewBox="0 0 36 36" width="36" height="36"><text x="14" y="18" text-anchor="middle" font-size="18">🌭</text><circle cx="26" cy="8" r="4" fill="#ef4444"/></svg>';
-  const YT_ICON_LOADING = '<svg viewBox="0 0 36 36" width="36" height="36"><text x="14" y="18" text-anchor="middle" font-size="18">🌭</text><g transform-origin="14 6"><animateTransform attributeName="transform" type="rotate" from="0 14 6" to="360 14 6" dur="1s" repeatCount="indefinite"/><text x="14" y="9" text-anchor="middle" font-size="8">♨️</text></g></svg>';
+  // 버튼 안쪽: 핫도그 아이콘 + 상태 표시(진행 중 고리 / 켜짐 점). 상태는 data-state로 바꾼다.
+  function ytButtonMarkup() {
+    const src = chrome.runtime.getURL('icons/icon128.png');
+    return `<span class="hotdog-yt-icon"><img src="${src}" alt="" draggable="false">`
+      + `<span class="hotdog-yt-spinner">${window.HotdogIcons.svg('loader-circle', 13)}</span>`
+      + '<span class="hotdog-yt-dot"></span></span>';
+  }
+  const YT_LABELS = { idle: '자막 번역', loading: '번역 중…', active: '자막 제거', none: '자막 없음' };
 
   // 컨트롤 바에서 hotdog 버튼 중복 제거 — 첫 번째만 남기고 나머지 삭제
   function dedupeYouTubeButtons() {
@@ -360,8 +365,8 @@
 
     const btn = document.createElement('button');
     btn.className = 'hotdog-yt-btn ytp-button';
-    btn.innerHTML = YT_ICON_DEFAULT;
-    btn.title = '자막 번역';
+    btn.innerHTML = ytButtonMarkup();
+    setYtButtonState(btn, 'idle');
     btn.addEventListener('click', onYtBtnClick);
     rightControls.insertBefore(btn, rightControls.firstChild);
     ytSubtitleBtn = btn;
@@ -371,8 +376,10 @@
 
   function setYtButtonState(btn, state) {
     if (!btn) return;
-    btn.innerHTML = state === 'active' ? YT_ICON_ACTIVE : (state === 'loading' ? YT_ICON_LOADING : YT_ICON_DEFAULT);
-    btn.title = state === 'active' ? '자막 제거' : (state === 'loading' ? '번역 중...' : '자막 번역');
+    btn.dataset.state = state;
+    btn.title = YT_LABELS[state];
+    btn.setAttribute('aria-label', YT_LABELS[state]);
+    btn.setAttribute('aria-pressed', String(state === 'active'));
     btn.classList.toggle('hotdog-yt-btn--active', state === 'active');
     btn.disabled = state === 'loading';
   }
@@ -405,10 +412,9 @@
       ytSubtitleActive = true;
       setYtButtonState(btn, 'active');
     } else {
-      setYtButtonState(btn, 'idle');
-      btn.title = '자막 없음';
+      setYtButtonState(btn, 'none');
       setTimeout(() => {
-        if (btn === ytSubtitleBtn && !ytSubtitleActive) btn.title = '자막 번역';
+        if (btn === ytSubtitleBtn && !ytSubtitleActive && btn.dataset.state === 'none') setYtButtonState(btn, 'idle');
       }, 2000);
     }
   }
@@ -441,5 +447,6 @@
 
   Object.assign(H, {
     mergeSubtitles,
+    isSubtitleActive: () => ytSubtitleActive,
   });
 })();

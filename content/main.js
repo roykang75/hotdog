@@ -7,7 +7,7 @@
 
   const {
     getTranslateSettings, clearMemoryCache,
-    handleTranslate, removeTranslations, summarizePage,
+    state, handleTranslate, removeTranslations, summarizePage, isSummarizing, isSubtitleActive, uiQuery, syncTranslatedState,
     showErrorToast, setFabVisible,
     initFab, initSelectionTranslation, initKeyboardShortcuts,
   } = H.imports;
@@ -18,12 +18,27 @@
     async translate(message) {
       try {
         const result = await handleTranslate(await getTranslateSettings(message));
-        return { success: true, count: result.count, busy: !!result.busy };
+        return { success: true, count: result.count, cachedCount: result.cachedCount, busy: !!result.busy };
       } catch (err) {
         // 팝업이 닫혀 있어도 실패 원인이 보이도록 페이지에 토스트로 표시
         showErrorToast('번역 실패: ' + (err.message || '알 수 없는 오류'));
         throw err;
       }
+    },
+
+    // 읽기 전용: 팝업이 기본 버튼(번역 ↔ 번역 제거)을 이 탭의 실제 상태에 맞추는 데 쓴다.
+    // 숨김(Alt+Shift+H)은 번역이 남아 있는 상태이고, YouTube 자막은 플레이어 버튼이 따로 관리한다.
+    async getState() {
+      syncTranslatedState();
+      return {
+        success: true,
+        isTranslating: state.isTranslating,
+        pageTranslated: state.pageTranslated,
+        translationHidden: state.translationHidden,
+        summarizing: isSummarizing(),
+        summaryOpen: !!uiQuery('.hotdog-summary-card'),
+        subtitleActive: isSubtitleActive(),
+      };
     },
 
     async remove() {

@@ -50,6 +50,16 @@
     return layer;
   }
 
+  // 선 아이콘 SVG 문자열 (icons.js)
+  function icon(name, size, className) {
+    return window.HotdogIcons.svg(name, size, className);
+  }
+
+  // 페이지에 넣는 핫도그 그림의 주소 (manifest의 web_accessible_resources에 등록돼 있다)
+  function hotdogImageUrl() {
+    return chrome.runtime.getURL('icons/icon128.png');
+  }
+
   function uiQuery(selector) {
     return layer ? layer.querySelector(selector) : null;
   }
@@ -68,9 +78,16 @@
     hideErrorToast();
     if (errorToastTimer) clearTimeout(errorToastTimer);
 
+    // 하단 가운데, 누르면 닫히고 8초 뒤 자동으로 사라진다
     const toast = document.createElement('div');
     toast.className = 'hotdog-error-toast';
-    toast.textContent = message;
+    toast.setAttribute('role', 'alert');
+    toast.setAttribute('data-agent-ignore', 'true');
+    toast.innerHTML = `<span class="hotdog-error-toast-icon">${icon('circle-alert', 21)}</span>`
+      + '<span class="hotdog-error-toast-text"></span>'
+      + `<button type="button" class="hotdog-error-toast-close" aria-label="닫기">${icon('x', 17)}</button>`;
+    // 메시지는 서버 응답 등 바깥에서 온 문자열일 수 있으므로 텍스트로만 넣는다
+    toast.querySelector('.hotdog-error-toast-text').textContent = message;
     toast.addEventListener('click', () => toast.remove());
     ensureUiRoot().appendChild(toast);
 
@@ -78,6 +95,6 @@
   }
 
   Object.assign(H, {
-    ensureUiRoot, uiQuery, isInsideUi, showErrorToast, hideErrorToast,
+    ensureUiRoot, uiQuery, isInsideUi, showErrorToast, hideErrorToast, icon, hotdogImageUrl,
   });
 })();

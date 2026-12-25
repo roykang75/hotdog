@@ -61,7 +61,7 @@
 
   test('페이지 CSS가 확장 UI에 새지 않는다', async () => {
     const style = getComputedStyle(fab());
-    assertEqual(style.width, '44px', 'FAB 너비');
+    assertEqual(style.width, '36px', 'FAB 너비');
     assert(style.backgroundColor !== 'rgb(255, 0, 0)', '페이지의 button 배경색이 적용되면 안 됨');
     assert(!getComputedStyle(container()).fontFamily.includes('fantasy'), '페이지 글꼴 상속 차단');
   });
@@ -164,7 +164,7 @@
     assert(H.uiQuery('.hotdog-summary-card'), '카드 표시');
   });
 
-  test('요약: 진행 중에 📋를 다시 눌러도 로딩 표시가 유지된다', async () => {
+  test('요약: 진행 중에 요약 버튼을 다시 눌러도 로딩 표시가 유지된다', async () => {
     await reset();
     history.replaceState(null, '', '?busy=' + Date.now()); // 요약 캐시(URL 기준) 회피
     useAI({ ...AI_SERVER, id: 's5', model: 'm-slow' });
@@ -199,7 +199,8 @@
     assert(r.error.includes('AI 서버'), r.error);
     H.uiQuery('.hotdog-fab-summary').click();
     await waitFor(() => H.uiQuery('.hotdog-summary-body'), '안내 카드');
-    assert(H.uiQuery('.hotdog-summary-body').textContent.includes('AI 서버를 설정'));
+    assert(H.uiQuery('.hotdog-summary-body').textContent.includes('AI 서버를 등록'));
+    assertEqual(H.uiQuery('.hotdog-summary-card').dataset.kind, 'info', '실패가 아니라 안내로 표시');
   });
 
   test('캐시: 다른 탭이 저장한 항목을 덮어쓰지 않는다', async () => {
@@ -289,6 +290,231 @@
     assertEqual(T.listeners.length, 1, '메시지 리스너는 하나');
     assertEqual(document.querySelectorAll('#hotdog-ui-root').length, 1, 'UI 루트는 하나');
     assertEqual(document.getElementById('hotdog-ui-root').shadowRoot.querySelectorAll('.hotdog-fab-container').length, 1);
+  });
+
+  test('FAB 크기와 구성: 가운데 36px, 보조 30px, 중심 간격 40px', async () => {
+    await reset();
+    const [capture, main, summary] = container().querySelectorAll('.hotdog-fab');
+    assert(capture.classList.contains('hotdog-fab-capture') && summary.classList.contains('hotdog-fab-summary'), '위=숨김, 아래=요약');
+    const center = (el) => el.offsetTop + el.offsetHeight / 2; // 접힘 애니메이션(transform)과 무관한 배치 위치
+    assertEqual([main.offsetWidth, capture.offsetWidth, summary.offsetWidth], [36, 30, 30]);
+    assertEqual([Math.round(center(main) - center(capture)), Math.round(center(summary) - center(main))], [40, 40]);
+    // 접힌 보조 버튼은 페이지 클릭을 가로채지 않는다
+    assertEqual([getComputedStyle(capture).pointerEvents, getComputedStyle(container()).pointerEvents], ['none', 'none']);
+    assertEqual(getComputedStyle(main).pointerEvents, 'auto');
+    // 그림과 아이콘이 실제로 들어 있다
+    const img = main.querySelector('img');
+    await waitFor(() => img.complete && img.naturalWidth > 0, '핫도그 그림 로드');
+    assert(capture.querySelector('svg') && summary.querySelector('svg'), '보조 버튼 아이콘');
+  });
+
+  test('FAB 버튼 이름이 상태를 따라 바뀐다', async () => {
+    await reset();
+    const [capture, main, summary] = container().querySelectorAll('.hotdog-fab');
+    assertEqual([main.getAttribute('aria-label'), summary.getAttribute('aria-label')], ['번역 · Alt + Shift + T', '페이지 요약']);
+    assertEqual(capture.getAttribute('aria-label'), '3초간 숨기기');
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    assertEqual(main.getAttribute('aria-label'), '번역 제거');
+    assert(getComputedStyle(main.querySelector('.hotdog-fab-check')).display !== 'none', '완료 체크 표시');
+    await T.send({ action: 'remove' });
+    assertEqual(main.getAttribute('aria-label'), '번역 · Alt + Shift + T');
+    // 숨김 시간은 팝업 설정을 따른다
+    T.store.captureHideSec = 7;
+    container().dispatchEvent(new Event('mouseenter'));
+    await waitFor(() => capture.getAttribute('aria-label') === '7초간 숨기기', '숨김 시간 반영');
+    delete T.store.captureHideSec;
+  });
+
+  test('캡처용 숨김이 끝나도 사용자가 끈 FAB은 다시 나타나지 않는다', async () => {
+    await reset();
+    T.store.captureHideSec = 0.05;
+    H.uiQuery('.hotdog-fab-capture').click();
+    await waitFor(() => container().classList.contains('hotdog-fab-hidden-capture'), '숨김 시작');
+    await T.send({ action: 'setFabVisible', visible: false });
+    await waitFor(() => !container().classList.contains('hotdog-fab-hidden-capture'), '숨김 종료');
+    assertEqual(getComputedStyle(container()).display, 'none', '끈 상태 유지');
+    await T.send({ action: 'setFabVisible', visible: true });
+    delete T.store.captureHideSec;
+  });
+
+  test('탭 상태 조회(getState): 번역·숨김·요약 상태를 실제 화면 기준으로 알려 준다', async () => {
+    await reset();
+    let st = await T.send({ action: 'getState' });
+    assertEqual([st.success, st.pageTranslated, st.isTranslating, st.translationHidden, st.subtitleActive], [true, false, false, false, false]);
+    T.delayMs = 60;
+    const done = T.send({ action: 'translate', targetLang: 'fr', engine: 'google' }); // 캐시에 없는 언어
+    await waitFor(() => H.state.isTranslating, '번역 시작');
+    assertEqual((await T.send({ action: 'getState' })).isTranslating, true, '진행 중');
+    T.delayMs = 5;
+    await done;
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH', altKey: true, shiftKey: true, bubbles: true }));
+    st = await T.send({ action: 'getState' });
+    assertEqual([st.pageTranslated, st.isTranslating, st.translationHidden], [true, false, true], '숨김은 번역이 남은 상태');
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyT', altKey: true, shiftKey: true, bubbles: true }));
+    st = await T.send({ action: 'getState' });
+    assertEqual([st.pageTranslated, st.translationHidden], [false, false], '단축키로 제거한 것도 반영');
+  });
+
+  test('번역 0건은 번역된 상태로 치지 않는다', async () => {
+    await reset();
+    T.store.engine = 'google';
+    const original = T.googleReply;
+    T.googleReply = (text) => text; // 원문과 같은 결과 = 이미 대상 언어
+    const r = await T.send({ action: 'translate', targetLang: 'en', engine: 'google' });
+    T.googleReply = original;
+    assertEqual([r.success, r.count], [true, 0]);
+    assertEqual((await T.send({ action: 'getState' })).pageTranslated, false);
+    assert(!isActive(), 'FAB도 번역됨으로 표시하지 않음');
+    assert(H.uiQuery('.hotdog-error-toast'), '이유를 토스트로 안내');
+    H.hideErrorToast();
+  });
+
+  test('번역이 도중에 실패해도 이미 붙은 번역문은 제거할 수 있다', async () => {
+    await reset();
+    // 블록을 늘려 두 번째 묶음부터 실패하게 한다
+    const extra = document.createElement('section');
+    extra.innerHTML = Array.from({ length: 30 }, (_, i) => `<p>Partial failure paragraph number ${i} with enough words to translate.</p>`).join('');
+    document.querySelector('article').appendChild(extra);
+    useAI({ ...AI_SERVER, id: 's9', model: 'm-partial' });
+    const before = T.ai().length;
+    // 두 번째 AI 요청이 떠나는 순간부터 실패하게 한다
+    T.onSend = (m) => { if (m.action === 'aiChat' && T.ai().length - before >= 2) T.aiFail = true; };
+    const r = await T.send({ action: 'translate', targetLang: 'ko', engine: 'ai:s9' });
+    T.onSend = null;
+    T.aiFail = false;
+    assert(translations() > 0, '첫 묶음의 번역문은 남아 있음');
+    assertEqual([r.success, (await T.send({ action: 'getState' })).pageTranslated, isActive()], [false, true, true], '실패했지만 제거 가능 상태');
+    fab().click();
+    assertEqual(translations(), 0, 'FAB으로 제거');
+    extra.remove();
+  });
+
+  test('페이지가 본문을 갈아 끼우면 번역된 상태를 내린다', async () => {
+    await reset();
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    assert(isActive());
+    document.querySelectorAll('.hotdog-translation').forEach((el) => el.remove()); // 새로고침 없는 이동
+    assertEqual((await T.send({ action: 'getState' })).pageTranslated, false);
+    assert(!isActive(), 'FAB 표시도 함께');
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    document.querySelectorAll('.hotdog-translation').forEach((el) => el.remove());
+    fab().click(); // 제거가 아니라 번역이 되어야 한다
+    await waitFor(() => translations() > 0, 'FAB 한 번으로 다시 번역');
+    await idle();
+  });
+
+  test('요약 버튼을 연달아 눌러도 AI 요청은 한 번만 나간다', async () => {
+    await reset();
+    history.replaceState(null, '', '?twice=' + Date.now());
+    useAI({ ...AI_SERVER, id: 's10', model: 'm-twice' });
+    const before = T.ai().length;
+    H.uiQuery('.hotdog-fab-summary').click();
+    H.uiQuery('.hotdog-fab-summary').click();
+    await waitFor(() => H.uiQuery('.hotdog-summary-card'), '요약창');
+    await wait(50);
+    assertEqual(T.ai().length - before, 1);
+    H.uiQuery('.hotdog-summary-card').remove();
+  });
+
+  test('FAB을 끈 동안 창이 줄어도 다시 켜면 화면 안에 있다', async () => {
+    await T.send({ action: 'setFabVisible', visible: false });
+    container().style.right = '5000px';
+    container().style.bottom = '5000px';
+    await T.send({ action: 'setFabVisible', visible: true });
+    const rect = container().getBoundingClientRect();
+    assert(rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight, '화면 밖');
+    assertEqual(getComputedStyle(H.uiQuery('.hotdog-fab-summary')).color, 'rgb(179, 44, 28)', '요약 아이콘 브랜드 색');
+    container().style.right = '';
+    container().style.bottom = '';
+  });
+
+  test('저장된 번역만 쓴 경우를 알려 준다 (cachedCount)', async () => {
+    await reset();
+    const first = await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    await T.send({ action: 'remove' });
+    const second = await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    assert(first.count > 0 && second.count === first.count, '같은 수');
+    assertEqual(second.cachedCount, second.count, '모두 캐시');
+  });
+
+  test('오류 토스트: 닫기 버튼이 있고 눌러서 닫는다', async () => {
+    H.showErrorToast('번역에 실패했습니다.\n<b>네트워크</b> 연결을 확인하세요.');
+    const toast = H.uiQuery('.hotdog-error-toast');
+    assertEqual(toast.getAttribute('role'), 'alert');
+    assertEqual(toast.querySelector('.hotdog-error-toast-text').innerHTML, '번역에 실패했습니다.\n&lt;b&gt;네트워크&lt;/b&gt; 연결을 확인하세요.', '문자열은 마크업으로 해석되지 않음');
+    assertEqual(toast.querySelector('button').getAttribute('aria-label'), '닫기');
+    const rect = toast.getBoundingClientRect();
+    assert(rect.width <= 360 && Math.abs(rect.left + rect.width / 2 - innerWidth / 2) < 2, '최대 360px, 가운데');
+    toast.querySelector('button').click();
+    assert(!H.uiQuery('.hotdog-error-toast'), '닫힘');
+  });
+
+  test('요약창: 320px, 본문만 스크롤, 복사 후 1.2초 동안 완료 표시', async () => {
+    H.showSummaryCard('# 제목\n\n' + Array.from({ length: 40 }, (_, i) => `- 항목 ${i} <img src=x onerror=alert(1)>`).join('\n'));
+    const card = H.uiQuery('.hotdog-summary-card');
+    const body = card.querySelector('.hotdog-summary-body');
+    const rect = card.getBoundingClientRect();
+    assertEqual(Math.round(rect.width), 320);
+    assert(rect.height <= 400, '최대 높이 400px');
+    assert(body.scrollHeight > body.clientHeight && getComputedStyle(body).overflowY === 'auto', '본문 스크롤');
+    assert(!body.querySelector('img'), '모델이 낸 HTML은 그대로 실행되지 않음');
+    assertEqual(H.uiQuery('.hotdog-fab-summary').getAttribute('aria-label'), '요약 닫기');
+    // FAB과 겹치지 않는다
+    const fabRect = container().getBoundingClientRect();
+    assert(rect.right <= fabRect.left || rect.left >= fabRect.right || rect.bottom <= fabRect.top || rect.top >= fabRect.bottom, 'FAB과 겹침');
+    let copied = null;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { copied = t; } } });
+    card.querySelector('.hotdog-summary-copy').click();
+    await waitFor(() => card.querySelector('.hotdog-copy-tooltip'), '복사 완료 표시');
+    assert(copied.startsWith('# 제목'), '원문 마크다운 복사');
+    assertEqual(card.querySelector('.hotdog-copy-tooltip').textContent, '복사 완료');
+    await wait(1000);
+    assert(card.querySelector('.hotdog-copy-tooltip'), '1초 뒤에도 표시');
+    await waitFor(() => !card.querySelector('.hotdog-copy-tooltip'), '1.2초 뒤 사라짐', 600);
+    card.querySelector('.hotdog-summary-close').click();
+    assert(!H.uiQuery('.hotdog-summary-card'), '닫기');
+    assertEqual(H.uiQuery('.hotdog-fab-summary').getAttribute('aria-label'), '페이지 요약');
+  });
+
+  test('요약창: 창 크기가 줄어도 화면 안에 머문다', async () => {
+    H.showSummaryCard('# 제목\n\n본문');
+    const card = H.uiQuery('.hotdog-summary-card');
+    card.style.left = (innerWidth + 200) + 'px'; // 넓은 창에서 놓였던 자리
+    card.style.top = (innerHeight + 200) + 'px';
+    window.dispatchEvent(new Event('resize'));
+    const rect = card.getBoundingClientRect();
+    assert(rect.right <= innerWidth && rect.bottom <= innerHeight && rect.left >= 0 && rect.top >= 0, '화면 밖에 남음');
+    card.remove();
+  });
+
+  test('요약 실패는 요약창에 오류로 표시한다 (FAB 경로)', async () => {
+    await reset();
+    history.replaceState(null, '', '?sumerr=' + Date.now());
+    useAI({ ...AI_SERVER, id: 's7', model: 'm-fab-fail' });
+    T.aiFail = true;
+    H.uiQuery('.hotdog-fab-summary').click();
+    await waitFor(() => H.uiQuery('.hotdog-summary-card'), '요약창');
+    const card = H.uiQuery('.hotdog-summary-card');
+    assertEqual(card.dataset.kind, 'error');
+    assertEqual(card.querySelector('.hotdog-summary-notice').textContent, 'AI API error: 401 bad key');
+    card.remove();
+  });
+
+  test('선택 번역 실패는 말풍선에 오류로 표시한다', async () => {
+    await reset();
+    useAI({ ...AI_SERVER, id: 's8', model: 'm-sel-fail' });
+    T.aiFail = true;
+    const p = document.querySelectorAll('article p')[2];
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    await waitFor(() => H.uiQuery('.hotdog-selection-error'), '오류 말풍선');
+    assert(H.uiQuery('.hotdog-selection-error').textContent.startsWith('선택한 문장을 번역하지 못했습니다.'));
+    assert(H.uiQuery('.hotdog-selection-tooltip').getBoundingClientRect().width <= 360, '최대 360px');
+    getSelection().removeAllRanges();
+    document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
   });
 
   test('content script는 chrome.storage를 직접 쓰지 않는다 (background 경유)', async () => {

@@ -15,8 +15,11 @@
     tabMessages: [],      // chrome.tabs.sendMessage 기록
     injected: [],         // chrome.scripting.* 기록
     noReceiverTabs: new Set(), // content script가 아직 없는 탭 (첫 sendMessage가 실패)
+    tabState: {},         // getState 응답 (이 탭의 실제 번역 상태)
     reply: () => ({ success: true, count: 3 }),
   };
+  // 상태 조회(getState)를 뺀, 팝업이 실제로 시킨 일만
+  P.actions = () => P.tabMessages.filter((m) => m.message.action !== 'getState');
   window.P = P;
   const manifest = await (await fetch('/manifest.json')).json();
 
@@ -25,6 +28,8 @@
     P.injected.length = 0;
     const html = (await (await fetch('/popup.html')).text())
       .replace('href="popup.css"', 'href="/popup.css"')
+      .replace('src="icons.js"', 'src="/icons.js"')
+      .replaceAll('src="icons/', 'src="/icons/')
       .replace('<script src="popup.js">', '<script>(' + stub.toString() + ')(parent.P, ' + JSON.stringify(manifest) + ');<\/script><script src="/popup.js">');
     const frame = document.getElementById('popup');
     await new Promise((resolve) => { frame.onload = resolve; frame.srcdoc = html; });
@@ -59,6 +64,7 @@
             const err = new Error('A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received');
             return cb ? void cb(undefined) : Promise.reject(err);
           }
+          if (message.action === 'getState') return answer(Promise.resolve({ success: true, ...P.tabState }), cb);
           return answer(Promise.resolve(P.reply(message)), cb);
         },
         create: () => {},
@@ -72,73 +78,164 @@
 
   const SERVER = { id: 's1', name: 'Local LLM', endpoint: 'http://localhost:1234/v1', model: 'm1', apiKey: 'sk-secret' };
 
+  const statusOf = (doc) => doc.getElementById('status').textContent;
+  const labelOf = (doc, id) => doc.getElementById(id).querySelector('.btn-label').textContent;
+  const resetTab = () => { P.tabState = {}; P.reply = () => ({ success: true, count: 3 }); };
+
   test('번역: 고른 언어·엔진만 보내고 AI 주소·키는 보내지 않는다', async () => {
+    resetTab();
     P.store = { aiServers: [SERVER], engine: 'ai:s1', targetLang: 'ja' };
     const doc = await openPopup();
+    P.reply = () => { P.tabState = { pageTranslated: true }; return { success: true, count: 3, cachedCount: 0 }; };
     doc.getElementById('translateBtn').click();
-    await waitFor(() => doc.getElementById('status').textContent.includes('번역 완료'), '완료 표시');
-    assertEqual(P.tabMessages, [{ tabId: 1, message: { action: 'translate', targetLang: 'ja', engine: 'ai:s1' } }]);
-    assertEqual(doc.getElementById('status').textContent, '번역 완료! (3개 블록)');
+    await waitFor(() => statusOf(doc) === '3개 블록을 번역했습니다.', '완료 표시');
+    assertEqual(P.actions(), [{ tabId: 1, message: { action: 'translate', targetLang: 'ja', engine: 'ai:s1' } }]);
+    assert(doc.getElementById('status').classList.contains('success'));
     assertEqual(P.injected, [], 'content script가 이미 있으면 다시 주입하지 않음');
+    assert(!JSON.stringify(P.tabMessages).includes('sk-secret'), 'API 키가 메시지에 실리면 안 됨');
+  });
+
+  test('기본 버튼: 번역이 있으면 "번역 제거"로 바뀌고, 누르면 제거한다', async () => {
+    resetTab();
+    P.store = {};
+    P.tabState = { pageTranslated: true };
+    const doc = await openPopup();
+    await waitFor(() => labelOf(doc, 'translateBtn') === '번역 제거', '다시 열었을 때 상태 반영');
+    P.reply = (m) => { if (m.action === 'remove') P.tabState = { pageTranslated: false }; return { success: true }; };
+    doc.getElementById('translateBtn').click();
+    await waitFor(() => labelOf(doc, 'translateBtn') === '페이지 번역', '제거 뒤 원래 버튼');
+    assertEqual(P.actions().map((m) => m.message.action), ['remove']);
+    assertEqual(statusOf(doc), '번역을 제거했습니다.');
+    assertEqual(P.injected, [], '제거는 주입하지 않음');
+  });
+
+  test('기본 버튼: 숨김(Alt+Shift+H)은 번역이 남은 상태, 자막만 켜진 것은 번역 없음', async () => {
+    resetTab();
+    P.store = {};
+    P.tabState = { pageTranslated: true, translationHidden: true };
+    let doc = await openPopup();
+    await waitFor(() => labelOf(doc, 'translateBtn') === '번역 제거', '숨김 중에도 제거 가능');
+    P.tabState = { pageTranslated: false, subtitleActive: true };
+    doc = await openPopup();
+    await wait(30);
+    assertEqual(labelOf(doc, 'translateBtn'), '페이지 번역', 'YouTube 자막은 페이지 번역과 별개');
+  });
+
+  test('기본 버튼: 다른 경로(FAB·단축키)로 진행 중인 번역이 끝나면 따라 바뀐다', async () => {
+    resetTab();
+    P.store = {};
+    P.tabState = { isTranslating: true };
+    const doc = await openPopup();
+    await waitFor(() => labelOf(doc, 'translateBtn') === '번역 중…', '진행 표시');
+    assertEqual(doc.getElementById('translateBtn').getAttribute('aria-busy'), 'true');
+    doc.getElementById('translateBtn').click();
+    await wait(30);
+    assertEqual(P.actions(), [], '진행 중에는 중복 요청하지 않음');
+    P.tabState = { pageTranslated: true };
+    await waitFor(() => labelOf(doc, 'translateBtn') === '번역 제거', '끝나면 갱신', 2000);
+  });
+
+  test('번역: 0건은 성공으로 표시하지 않고, 저장된 번역만 쓴 경우를 구분한다', async () => {
+    resetTab();
+    P.store = {};
+    const doc = await openPopup();
+    P.reply = () => ({ success: true, count: 0, cachedCount: 0 });
+    doc.getElementById('translateBtn').click();
+    await waitFor(() => statusOf(doc).startsWith('번역된 내용이 없습니다'), '빈 결과 안내');
+    assert(doc.getElementById('status').classList.contains('error'), '성공 표시가 아님');
+    assertEqual(labelOf(doc, 'translateBtn'), '페이지 번역', '제거 버튼으로 바뀌지 않음');
+    P.reply = () => ({ success: true, count: 5, cachedCount: 5 });
+    doc.getElementById('translateBtn').click();
+    await waitFor(() => statusOf(doc) === '저장된 번역 5개 블록을 불러왔습니다.', '캐시 사용 안내');
   });
 
   test('번역: content script가 없는 탭에는 매니페스트의 파일을 주입한 뒤 다시 보낸다', async () => {
+    resetTab();
     P.store = {};
     P.noReceiverTabs.add(1);
     const doc = await openPopup();
+    assertEqual(P.injected, [], '상태 조회만으로는 주입하지 않음');
     doc.getElementById('translateBtn').click();
-    await waitFor(() => doc.getElementById('status').textContent.includes('번역 완료'), '완료 표시');
+    await waitFor(() => statusOf(doc) === '3개 블록을 번역했습니다.', '완료 표시');
     assertEqual(P.injected, [{ css: manifest.content_scripts[0].css }, { js: manifest.content_scripts[0].js }]);
-    assertEqual(P.tabMessages.length, 2, '주입 후 재전송');
+    assertEqual(P.actions().length, 2, '주입 후 재전송');
   });
 
   test('번역 도중 탭이 이동하면 다시 주입·재전송하지 않는다', async () => {
+    resetTab();
     P.store = {};
     const doc = await openPopup();
     P.channelCloses = true;
     doc.getElementById('translateBtn').click();
-    await waitFor(() => doc.getElementById('status').textContent === '페이지에 접근할 수 없습니다.', '오류 안내');
+    await waitFor(() => statusOf(doc) === '이 페이지에 접근할 수 없습니다.', '오류 안내');
     P.channelCloses = false;
     assertEqual(P.injected, [], '주입 없음');
-    assertEqual(P.tabMessages.length, 1, '재전송 없음');
-  });
-
-  test('번역 제거: content script가 없는 탭에 주입하지 않는다', async () => {
-    P.store = {};
-    P.noReceiverTabs.add(1);
-    const doc = await openPopup();
-    doc.getElementById('removeBtn').click();
-    await wait(50);
-    P.noReceiverTabs.delete(1);
-    assertEqual(P.injected, [], '주입 없음');
-    assertEqual(P.tabMessages.length, 1, '한 번만 전송');
+    assertEqual(P.actions().length, 1, '재전송 없음');
+    assert(doc.getElementById('status').classList.contains('error'));
   });
 
   test('번역: 진행 중이면 안내하고, 실패하면 이유를 보여 준다', async () => {
+    resetTab();
     P.store = {};
     const doc = await openPopup();
     P.reply = () => ({ success: true, count: 0, busy: true });
     doc.getElementById('translateBtn').click();
-    await waitFor(() => doc.getElementById('status').textContent === '이미 번역이 진행 중입니다.', 'busy 안내');
+    await waitFor(() => statusOf(doc) === '이미 번역이 진행 중입니다.', 'busy 안내');
     P.reply = () => ({ success: false, error: 'AI API error: 401' });
     doc.getElementById('translateBtn').click();
-    await waitFor(() => doc.getElementById('status').textContent === 'AI API error: 401', '오류 안내');
-    assert(!doc.getElementById('translateBtn').disabled, '버튼 복구');
-    P.reply = () => ({ success: true, count: 3 });
+    await waitFor(() => statusOf(doc) === 'AI API error: 401', '오류 안내');
+    await waitFor(() => !doc.getElementById('translateBtn').hasAttribute('aria-busy'), '버튼 복구');
+    assertEqual(labelOf(doc, 'translateBtn'), '페이지 번역');
   });
 
-  test('요약: AI 엔진일 때만 켜지고 summarize 요청만 보낸다', async () => {
+  test('요약: Google 엔진에서는 쓸 수 없고 이유를 알려 준다', async () => {
+    resetTab();
     P.store = { aiServers: [SERVER], engine: 'google' };
-    let doc = await openPopup();
-    assert(doc.getElementById('summarizeBtn').disabled, 'Google 엔진에서는 비활성');
+    const doc = await openPopup();
+    const btn = doc.getElementById('summarizeBtn');
+    assertEqual(btn.getAttribute('aria-disabled'), 'true');
+    assert(doc.getElementById(btn.getAttribute('aria-describedby')).textContent.includes('AI 서버'), '접근 가능한 설명');
+    btn.click();
+    await wait(30);
+    assertEqual(P.actions(), [], '요청하지 않음');
+    // 엔진을 AI 서버로 바꾸면 바로 켜진다
+    const engine = doc.getElementById('engine');
+    engine.value = 'ai:s1';
+    engine.dispatchEvent(new Event('change'));
+    assert(!btn.hasAttribute('aria-disabled'), 'AI 엔진에서는 활성');
+    assertEqual(P.store.engine, 'ai:s1', '선택 저장');
+  });
 
-    P.store.engine = 'ai:s1';
-    doc = await openPopup();
+  test('요약: summarize 요청만 보내고 저장된 요약을 구분한다', async () => {
+    resetTab();
+    P.store = { aiServers: [SERVER], engine: 'ai:s1' };
+    const doc = await openPopup();
     P.reply = () => ({ success: true, cached: false });
     doc.getElementById('summarizeBtn').click();
-    await waitFor(() => doc.getElementById('status').textContent === '요약 완료', '완료 표시');
-    assertEqual(P.tabMessages, [{ tabId: 1, message: { action: 'summarize', targetLang: 'ko', engine: 'ai:s1' } }]);
-    P.reply = () => ({ success: true, count: 3 });
+    await waitFor(() => statusOf(doc) === '요약을 열었습니다.', '완료 표시');
+    assertEqual(P.actions(), [{ tabId: 1, message: { action: 'summarize', targetLang: 'ko', engine: 'ai:s1' } }]);
+    P.reply = () => ({ success: true, cached: true });
+    doc.getElementById('summarizeBtn').click();
+    await waitFor(() => statusOf(doc) === '저장된 요약을 열었습니다.', '캐시 안내');
+    P.reply = () => ({ success: false, error: 'AI API error: 500' });
+    doc.getElementById('summarizeBtn').click();
+    await waitFor(() => statusOf(doc) === 'AI API error: 500', '실패 안내');
+  });
+
+  test('언어·숨김 시간: 12개 언어 순서를 유지하고 고른 값을 저장한다', async () => {
+    resetTab();
+    P.store = {};
+    const doc = await openPopup();
+    const lang = doc.getElementById('targetLang');
+    assertEqual([...lang.options].map((o) => o.value), ['ko', 'en', 'ja', 'zh-CN', 'zh-TW', 'es', 'fr', 'de', 'pt', 'vi', 'th', 'ru']);
+    lang.value = 'vi';
+    lang.dispatchEvent(new Event('change'));
+    assertEqual(P.store.targetLang, 'vi');
+    const hide = doc.getElementById('captureHide');
+    assertEqual([[...hide.options].map((o) => o.value), hide.value], [['2', '3', '5', '7', '10'], '3']);
+    hide.value = '7';
+    hide.dispatchEvent(new Event('change'));
+    assertEqual(P.store.captureHideSec, 7);
   });
 
   test('FAB 표시 스위치: 저장하고 모든 탭에 알린다', async () => {
@@ -147,9 +244,9 @@
     const sw = doc.getElementById('fabVisible');
     assertEqual(sw.checked, true, '기본 켜짐');
     sw.click();
-    await waitFor(() => P.tabMessages.length === 2, '모든 탭에 전파');
+    await waitFor(() => P.actions().length === 2, '모든 탭에 전파');
     assertEqual(P.store.fabVisible, false);
-    assertEqual(P.tabMessages.map((m) => [m.tabId, m.message]), [
+    assertEqual(P.actions().map((m) => [m.tabId, m.message]), [
       [1, { action: 'setFabVisible', visible: false }],
       [2, { action: 'setFabVisible', visible: false }],
     ]);
@@ -162,12 +259,15 @@
     const doc = await openPopup();
     doc.getElementById('clearCacheBtn').click();
     await waitFor(() => !('hotdogCache' in P.store), '저장소 삭제');
-    assertEqual(P.tabMessages.map((m) => m.message.action), ['clearCache', 'clearCache']);
+    assertEqual(P.actions().map((m) => m.message.action), ['clearCache', 'clearCache']);
+    await waitFor(() => doc.getElementById('settingsStatus').textContent === '번역 캐시를 삭제했습니다.', '완료 안내');
   });
 
   test('서버 저장: API 키 없이도 저장된다', async () => {
     P.store = {};
     const doc = await openPopup();
+    doc.getElementById('manageBtn').click();
+    assert(doc.getElementById('serverList').textContent.includes('등록된 서버가 없습니다'), '빈 목록 안내');
     doc.getElementById('addServerBtn').click();
     doc.getElementById('serverName').value = 'Ollama';
     doc.getElementById('serverEndpoint').value = 'http://localhost:11434/v1';
@@ -175,6 +275,68 @@
     doc.getElementById('saveServerBtn').click();
     await waitFor(() => (P.store.aiServers || []).length === 1, '저장');
     assertEqual([P.store.aiServers[0].name, P.store.aiServers[0].apiKey], ['Ollama', '']);
+    assert(doc.getElementById('viewServers').classList.contains('active'), '목록으로 복귀');
+    assertEqual(doc.querySelector('.server-item-name').textContent, 'Ollama');
+  });
+
+  test('서버 폼: 필수값과 주소 형식을 검사하고 잘못된 칸을 표시한다', async () => {
+    P.store = {};
+    const doc = await openPopup();
+    doc.getElementById('addServerBtn').click();
+    doc.getElementById('saveServerBtn').click();
+    assertEqual(doc.getElementById('formStatus').textContent, '서버 이름, 엔드포인트 URL, 모델을(를) 입력해 주세요.');
+    assertEqual(doc.getElementById('serverName').getAttribute('aria-invalid'), 'true');
+    doc.getElementById('serverName').value = '로컬 번역 서버';
+    doc.getElementById('serverEndpoint').value = 'localhost:1234/v1';
+    doc.getElementById('serverModel').value = 'local-model';
+    doc.getElementById('saveServerBtn').click();
+    assertEqual(doc.getElementById('formStatus').textContent, 'http:// 또는 https://로 시작해야 합니다.');
+    assertEqual(doc.getElementById('serverEndpoint').getAttribute('aria-invalid'), 'true');
+    assert(!doc.getElementById('serverName').hasAttribute('aria-invalid'), '고친 칸은 표시 해제');
+    assertEqual(P.store.aiServers, undefined, '저장되지 않음');
+  });
+
+  test('프리셋: 세 가지 값을 채우고 API 키 칸으로 이동한다', async () => {
+    P.store = {};
+    const doc = await openPopup();
+    doc.getElementById('addServerBtn').click();
+    const values = () => ['serverName', 'serverEndpoint', 'serverModel'].map((id) => doc.getElementById(id).value);
+    doc.getElementById('presetGithub').click();
+    assertEqual(values(), ['GitHub GPT-4o-mini', 'https://models.github.ai/inference', 'gpt-4o-mini']);
+    assertEqual(doc.getElementById('presetGithub').getAttribute('aria-pressed'), 'true');
+    assert(!doc.getElementById('patGuide').hidden, 'GitHub 토큰 안내 표시');
+    assertEqual(doc.activeElement.id, 'serverApiKey', 'API 키 칸으로 포커스');
+    doc.getElementById('presetOpenAI4o').click();
+    assertEqual(values(), ['OpenAI GPT-4o-mini', 'https://api.openai.com/v1', 'gpt-4o-mini']);
+    assert(doc.getElementById('patGuide').hidden, '다른 프리셋에서는 숨김');
+    doc.getElementById('presetOpenAI5').click();
+    assertEqual(values(), ['OpenAI GPT-5-mini', 'https://api.openai.com/v1', 'gpt-5-mini']);
+    assertEqual(['presetGithub', 'presetOpenAI4o', 'presetOpenAI5'].map((id) => doc.getElementById(id).getAttribute('aria-pressed')), ['false', 'false', 'true']);
+  });
+
+  test('서버 편집·삭제: 키는 가려서 보이고, 선택한 서버를 지우면 Google 번역으로 돌아간다', async () => {
+    P.store = { aiServers: [SERVER, { ...SERVER, id: 's2', name: '아주 긴 이름을 가진 사내 번역 서버 (테스트용 엔드포인트)' }], engine: 'ai:s1' };
+    const doc = await openPopup();
+    const win = doc.defaultView;
+    doc.getElementById('manageBtn').click();
+    const [editBtn, deleteBtn] = doc.querySelectorAll('.server-item .pill');
+    editBtn.click();
+    assertEqual(doc.getElementById('formTitle').textContent, '서버 편집');
+    assertEqual([doc.getElementById('serverApiKey').type, doc.getElementById('serverApiKey').value], ['password', 'sk-secret']);
+    doc.getElementById('serverName').value = 'Renamed';
+    doc.getElementById('saveServerBtn').click();
+    await waitFor(() => P.store.aiServers[0].name === 'Renamed', '편집 저장');
+    assertEqual([P.store.aiServers[0].id, P.store.aiServers[0].apiKey], ['s1', 'sk-secret'], '나머지 값 보존');
+
+    win.confirm = () => false; // 취소
+    doc.querySelectorAll('.server-item .pill-danger')[0].click();
+    await wait(20);
+    assertEqual(P.store.aiServers.length, 2, '취소하면 그대로');
+    win.confirm = () => true;  // 확인
+    doc.querySelectorAll('.server-item .pill-danger')[0].click();
+    await waitFor(() => P.store.aiServers.length === 1, '삭제');
+    assertEqual([P.store.engine, doc.getElementById('engine').value], ['google', 'google'], 'Google 번역으로 복귀');
+    assertEqual(doc.getElementById('summarizeBtn').getAttribute('aria-disabled'), 'true');
   });
 
   await runTests();

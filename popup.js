@@ -1,34 +1,63 @@
-const translateBtn = document.getElementById('translateBtn');
-const removeBtn = document.getElementById('removeBtn');
-const manageBtn = document.getElementById('manageBtn');
-const targetLangSelect = document.getElementById('targetLang');
-const engineSelect = document.getElementById('engine');
-const status = document.getElementById('status');
-const serverList = document.getElementById('serverList');
-const addServerBtn = document.getElementById('addServerBtn');
-const saveServerBtn = document.getElementById('saveServerBtn');
-const formTitle = document.getElementById('formTitle');
+const $ = (id) => document.getElementById(id);
 
-const serverNameInput = document.getElementById('serverName');
-const serverEndpointInput = document.getElementById('serverEndpoint');
-const serverModelInput = document.getElementById('serverModel');
-const serverApiKeyInput = document.getElementById('serverApiKey');
-const formStatus = document.getElementById('formStatus');
+const translateBtn = $('translateBtn');
+const summarizeBtn = $('summarizeBtn');
+const summarizeHint = $('summarizeHint');
+const manageBtn = $('manageBtn');
+const settingsBtn = $('settingsBtn');
+const targetLangSelect = $('targetLang');
+const engineSelect = $('engine');
+const captureHideSelect = $('captureHide');
+const fabVisibleToggle = $('fabVisible');
+const status = $('status');
+const settingsStatus = $('settingsStatus');
 
-const summarizeBtn = document.getElementById('summarizeBtn');
-const captureHideSelect = document.getElementById('captureHide');
-const settingsBtn = document.getElementById('settingsBtn');
-const settingsStatus = document.getElementById('settingsStatus');
-const fabVisibleToggle = document.getElementById('fabVisible');
+const serverList = $('serverList');
+const addServerBtn = $('addServerBtn');
+const saveServerBtn = $('saveServerBtn');
+const formTitle = $('formTitle');
+const serverNameInput = $('serverName');
+const serverEndpointInput = $('serverEndpoint');
+const serverModelInput = $('serverModel');
+const serverApiKeyInput = $('serverApiKey');
+const formStatus = $('formStatus');
+const patGuide = $('patGuide');
+
+const icon = (name, size, className) => window.HotdogIcons.svg(name, size, className);
+
+// 마크업의 data-icon 자리를 실제 아이콘으로 채운다
+document.querySelectorAll('[data-icon]').forEach((el) => {
+  el.innerHTML = icon(el.dataset.icon, Number(el.dataset.size) || 18);
+});
 
 let aiServers = [];
 let editingServerId = null;
+
+// --- 상태 문구 ---
+
+const STATUS_ICONS = { success: 'circle-check', error: 'circle-alert', info: 'info' };
+
+// type: 'success' | 'error' | 'info'. 빈 문자열이면 숨긴다.
+function showStatus(el, message, type = 'info') {
+  el.textContent = '';
+  el.className = 'status';
+  if (!message) return;
+  el.classList.add('show', type);
+  el.innerHTML = icon(STATUS_ICONS[type] || 'info', 16);
+  const text = document.createElement('span');
+  text.textContent = message; // 페이지·서버에서 온 문자열일 수 있으므로 텍스트로만 넣는다
+  el.appendChild(text);
+}
+
+const setStatus = (message, type) => showStatus(status, message, type);
 
 // --- 뷰 전환 ---
 
 function showView(id) {
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
-  document.getElementById(id).classList.add('active');
+  const view = $(id);
+  view.classList.add('active');
+  view.scrollTop = 0;
 }
 
 document.querySelectorAll('.btn-back').forEach((btn) => {
@@ -36,6 +65,7 @@ document.querySelectorAll('.btn-back').forEach((btn) => {
 });
 
 settingsBtn.addEventListener('click', () => {
+  showStatus(settingsStatus, '');
   showView('viewSettings');
 });
 
@@ -44,13 +74,12 @@ manageBtn.addEventListener('click', () => {
   showView('viewServers');
 });
 
-document.getElementById('clearCacheBtn').addEventListener('click', async () => {
+$('clearCacheBtn').addEventListener('click', async () => {
   await chrome.storage.local.remove('hotdogCache');
   // 열려 있는 탭의 메모리 캐시도 비운다 — 그대로 두면 그 탭의 다음 번역이
   // 옛 캐시를 저장소에 다시 써서 삭제가 되돌려진다.
   await broadcastToTabs({ action: 'clearCache' });
-  settingsStatus.textContent = '번역 캐시가 삭제되었습니다.';
-  settingsStatus.className = 'status success';
+  showStatus(settingsStatus, '번역 캐시를 삭제했습니다.', 'success');
 });
 
 // 열려 있는 모든 탭의 content script에 알린다 (content script가 없는 탭의 오류는 무시)
@@ -75,9 +104,11 @@ fabVisibleToggle.addEventListener('change', () => {
 // 번역·요약은 팝업이 직접 하지 않고 "무엇을 할지"만 보낸다 — 실행은 FAB을 눌렀을 때와 같은
 // content script 경로가 맡는다. (AI 서버 주소·키는 background가 쓰므로 여기서 넘기지 않는다)
 //   inject: 탭에 content script가 없으면 주입한 뒤 다시 보낼지 여부
+const NO_ACCESS = '이 페이지에 접근할 수 없습니다.';
+
 async function sendToActiveTab(message, { inject = true } = {}) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id) throw new Error('페이지에 접근할 수 없습니다.');
+  if (!tab?.id) throw new Error(NO_ACCESS);
   try {
     return await chrome.tabs.sendMessage(tab.id, message);
   } catch (err) {
@@ -85,7 +116,7 @@ async function sendToActiveTab(message, { inject = true } = {}) {
     // 응답을 기다리던 중 탭이 이동해 채널이 닫힌 경우까지 재전송하면,
     // 사용자가 누르지 않은 새 페이지에서 번역·요약이 한 번 더 실행된다.
     const noReceiver = /Receiving end does not exist/i.test(err?.message || '');
-    if (!inject || !noReceiver) throw new Error('페이지에 접근할 수 없습니다.');
+    if (!inject || !noReceiver) throw new Error(NO_ACCESS);
     // 매니페스트에 선언된 것과 같은 파일을 같은 순서로 주입한다.
     const [declared] = chrome.runtime.getManifest().content_scripts;
     try {
@@ -93,41 +124,150 @@ async function sendToActiveTab(message, { inject = true } = {}) {
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: declared.js });
       return await chrome.tabs.sendMessage(tab.id, message);
     } catch {
-      throw new Error('페이지에 접근할 수 없습니다.');
+      throw new Error(NO_ACCESS);
     }
   }
 }
 
-// --- 요약 기능 ---
+// --- 기본 버튼 (번역 ↔ 번역 제거) ---
+// 버튼 모양은 저장소가 아니라 "지금 이 탭의 실제 상태"를 따른다:
+// 팝업을 다시 열거나, FAB·단축키로 번역/제거한 뒤에도 content script에 물어 맞춘다.
 
-function updateSummarizeBtn() {
-  summarizeBtn.disabled = !engineSelect.value.startsWith('ai:');
+const tab = {
+  translated: false,   // 현재 탭에 번역문이 있는가
+  translating: false,  // 번역 진행 중
+  summarizing: false,  // 요약 진행 중
+};
+
+function setButton(btn, { iconName, label, busy = false }) {
+  btn.querySelector('.btn-icon').innerHTML = icon(busy ? 'loader-circle' : iconName, 18, busy ? 'hd-spin' : '');
+  btn.querySelector('.btn-label').textContent = label;
+  if (busy) btn.setAttribute('aria-busy', 'true');
+  else btn.removeAttribute('aria-busy');
 }
 
-engineSelect.addEventListener('change', updateSummarizeBtn);
+function renderButtons() {
+  if (tab.translating) setButton(translateBtn, { label: '번역 중…', busy: true });
+  else if (tab.translated) setButton(translateBtn, { iconName: 'undo-2', label: '번역 제거' });
+  else setButton(translateBtn, { iconName: 'languages', label: '페이지 번역' });
 
-summarizeBtn.addEventListener('click', async () => {
-  const engine = engineSelect.value;
-  if (!engine.startsWith('ai:')) return;
+  const aiSelected = engineSelect.value.startsWith('ai:');
+  if (tab.summarizing) setButton(summarizeBtn, { label: '요약 중…', busy: true });
+  else setButton(summarizeBtn, { iconName: 'sparkles', label: 'AI 요약' });
 
-  summarizeBtn.disabled = true;
-  summarizeBtn.textContent = '요약 중...';
-  setStatus('페이지를 요약하고 있습니다...', '');
+  // disabled 대신 aria-disabled: 포커스가 가능해야 "왜 못 쓰는지"를 읽어 줄 수 있다
+  if (aiSelected) {
+    summarizeBtn.removeAttribute('aria-disabled');
+    summarizeBtn.removeAttribute('title');
+    summarizeHint.textContent = '';
+  } else {
+    const reason = 'AI 서버를 번역 엔진으로 선택하면 요약을 사용할 수 있습니다.';
+    summarizeBtn.setAttribute('aria-disabled', 'true');
+    summarizeBtn.title = reason;
+    summarizeHint.textContent = reason;
+  }
+}
+
+// 현재 탭의 실제 상태를 읽는다. content script가 없거나 접근할 수 없는 페이지면
+// 번역이 없는 것으로 본다 (오류는 버튼을 눌렀을 때 안내한다).
+let pollTimer = null;
+async function refreshTabState() {
+  clearTimeout(pollTimer);
+  let res = null;
+  try {
+    res = await sendToActiveTab({ action: 'getState' }, { inject: false });
+  } catch { /* 접근 불가 */ }
+  // 팝업이 직접 시작한 작업은 응답을 기다리는 쪽이 상태를 관리한다
+  if (!busyHere.translate) {
+    tab.translated = !!res?.pageTranslated;
+    tab.translating = !!res?.isTranslating;
+  }
+  if (!busyHere.summarize) tab.summarizing = !!res?.summarizing;
+  renderButtons();
+  // 다른 경로(FAB·단축키)로 시작된 작업이 끝날 때까지 지켜본다
+  if (res && (res.isTranslating || res.summarizing)) pollTimer = setTimeout(refreshTabState, 400);
+  return res;
+}
+
+const busyHere = { translate: false, summarize: false };
+
+translateBtn.addEventListener('click', async () => {
+  if (tab.translating) return; // 진행 중 중복 요청 방지
+
+  if (tab.translated) {
+    try {
+      // 제거는 content script가 있을 때만 의미가 있으므로 주입하지 않는다
+      const res = await sendToActiveTab({ action: 'remove' }, { inject: false });
+      if (res?.success) {
+        tab.translated = false;
+        setStatus('번역을 제거했습니다.', 'info');
+      }
+    } catch (err) {
+      setStatus(err.message || NO_ACCESS, 'error');
+    }
+    await refreshTabState();
+    return;
+  }
+
+  busyHere.translate = true;
+  tab.translating = true;
+  renderButtons();
+  setStatus('');
 
   try {
-    // 결과는 페이지의 요약 카드로 표시된다 (팝업이 닫혀도 계속 진행)
-    const res = await sendToActiveTab({ action: 'summarize', targetLang: targetLangSelect.value, engine });
-    if (!res?.success) throw new Error(res?.error || '요약에 실패했습니다.');
-    if (res.busy) setStatus('이미 요약이 진행 중입니다.', '');
-    else setStatus(res.cached ? '요약 완료 (캐시)' : '요약 완료', 'success');
+    const res = await sendToActiveTab({
+      action: 'translate',
+      targetLang: targetLangSelect.value,
+      engine: engineSelect.value,
+    });
+    if (res?.busy) {
+      setStatus('이미 번역이 진행 중입니다.', 'info');
+    } else if (!res?.success) {
+      setStatus(res?.error || '번역에 실패했습니다.', 'error');
+    } else if (!(res.count > 0)) {
+      // 대상은 있었지만 한 건도 번역되지 않았다 — 성공으로 표시하지 않는다
+      setStatus('번역된 내용이 없습니다. 이미 대상 언어이거나 요청이 실패했습니다.', 'error');
+    } else if (res.cachedCount === res.count) {
+      setStatus(`저장된 번역 ${res.count}개 블록을 불러왔습니다.`, 'success');
+    } else {
+      setStatus(`${res.count}개 블록을 번역했습니다.`, 'success');
+    }
   } catch (err) {
-    setStatus(err.message, 'error');
+    setStatus(err.message || '오류가 발생했습니다.', 'error');
   } finally {
-    summarizeBtn.textContent = '요약';
-    updateSummarizeBtn();
+    busyHere.translate = false;
+    tab.translating = false;
+    await refreshTabState();
   }
 });
 
+// --- 요약 ---
+
+engineSelect.addEventListener('change', renderButtons);
+
+summarizeBtn.addEventListener('click', async () => {
+  const engine = engineSelect.value;
+  if (!engine.startsWith('ai:') || tab.summarizing) return;
+
+  busyHere.summarize = true;
+  tab.summarizing = true;
+  renderButtons();
+  setStatus('');
+
+  try {
+    // 결과는 페이지의 요약창으로 표시된다 (팝업이 닫혀도 계속 진행)
+    const res = await sendToActiveTab({ action: 'summarize', targetLang: targetLangSelect.value, engine });
+    if (!res?.success) throw new Error(res?.error || '요약에 실패했습니다.');
+    if (res.busy) setStatus('이미 요약이 진행 중입니다.', 'info');
+    else setStatus(res.cached ? '저장된 요약을 열었습니다.' : '요약을 열었습니다.', 'success');
+  } catch (err) {
+    setStatus(err.message, 'error');
+  } finally {
+    busyHere.summarize = false;
+    tab.summarizing = false;
+    await refreshTabState();
+  }
+});
 
 // --- 마이그레이션 + 초기 로드 ---
 
@@ -172,9 +312,12 @@ async function loadSettings() {
   } else {
     engineSelect.value = engine;
   }
-  updateSummarizeBtn();}
+  renderButtons();
+}
 
+renderButtons();
 loadSettings();
+refreshTabState();
 
 // --- 엔진 드롭다운 ---
 
@@ -198,7 +341,7 @@ function renderEngineOptions() {
   if (current && [...engineSelect.options].some((o) => o.value === current)) {
     engineSelect.value = current;
   }
-  updateSummarizeBtn();
+  renderButtons();
 }
 
 engineSelect.addEventListener('change', () => {
@@ -217,7 +360,7 @@ captureHideSelect.addEventListener('change', () => {
   chrome.storage.local.set({ captureHideSec: parseInt(captureHideSelect.value, 10) });
 });
 
-// --- 서버 목록 (View 2) ---
+// --- 서버 목록 ---
 
 function renderServerList() {
   serverList.innerHTML = '';
@@ -225,7 +368,9 @@ function renderServerList() {
   if (aiServers.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'server-empty';
-    empty.textContent = '등록된 서버가 없습니다';
+    empty.innerHTML = icon('server', 24)
+      + '<p class="server-empty-title">등록된 서버가 없습니다</p>'
+      + '<p class="server-empty-sub">AI 서버를 추가해 번역과 요약을 시작하세요.</p>';
     serverList.appendChild(empty);
     return;
   }
@@ -237,85 +382,87 @@ function renderServerList() {
     const name = document.createElement('span');
     name.className = 'server-item-name';
     name.textContent = server.name;
-
-    const actions = document.createElement('div');
-    actions.className = 'server-item-actions';
+    name.title = server.name; // 줄임표로 잘린 긴 이름 확인용
 
     const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'pill';
     editBtn.textContent = '편집';
+    editBtn.setAttribute('aria-label', `${server.name} 편집`);
     editBtn.addEventListener('click', () => openEditForm(server));
 
     const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'btn-delete';
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'pill pill-danger';
     deleteBtn.textContent = '삭제';
+    deleteBtn.setAttribute('aria-label', `${server.name} 삭제`);
     deleteBtn.addEventListener('click', () => deleteServer(server.id));
 
-    actions.appendChild(editBtn);
-    actions.appendChild(deleteBtn);
-    item.appendChild(name);
-    item.appendChild(actions);
+    item.append(name, editBtn, deleteBtn);
     serverList.appendChild(item);
   }
 }
 
-// --- 서버 추가/편집 (View 3) ---
+// --- 서버 추가/편집 ---
 
-function setFormStatus(message, type) {
-  formStatus.textContent = message;
-  formStatus.className = 'status' + (type ? ` ${type}` : '');
+const PRESETS = {
+  presetGithub: { name: 'GitHub GPT-4o-mini', endpoint: 'https://models.github.ai/inference', model: 'gpt-4o-mini', pat: true },
+  presetOpenAI4o: { name: 'OpenAI GPT-4o-mini', endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  presetOpenAI5: { name: 'OpenAI GPT-5-mini', endpoint: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
+};
+
+const FORM_INPUTS = [serverNameInput, serverEndpointInput, serverModelInput, serverApiKeyInput];
+
+function setFormStatus(message, invalidInputs = []) {
+  showStatus(formStatus, message, 'error');
+  for (const input of FORM_INPUTS) {
+    if (invalidInputs.includes(input)) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+  }
 }
+
+// 입력값이 프리셋과 같으면 그 프리셋을 선택된 것으로 표시한다 (편집 화면에서도 같은 규칙)
+function syncPresetSelection() {
+  const endpoint = serverEndpointInput.value.trim();
+  const model = serverModelInput.value.trim();
+  let githubSelected = false;
+  for (const [id, preset] of Object.entries(PRESETS)) {
+    const selected = endpoint === preset.endpoint && model === preset.model;
+    $(id).setAttribute('aria-pressed', String(selected));
+    if (selected && preset.pat) githubSelected = true;
+  }
+  patGuide.hidden = !githubSelected;
+  // 키 예시도 고른 서비스에 맞춘다 (직접 값을 고쳐 프리셋에서 벗어나면 기본 예시로)
+  serverApiKeyInput.placeholder = githubSelected ? 'github_pat_…' : 'sk-…';
+}
+
+function fillForm({ name = '', endpoint = '', model = '', apiKey = '' }) {
+  serverNameInput.value = name;
+  serverEndpointInput.value = endpoint;
+  serverModelInput.value = model;
+  serverApiKeyInput.value = apiKey;
+  setFormStatus('');
+  syncPresetSelection();
+}
+
+for (const [id, preset] of Object.entries(PRESETS)) {
+  $(id).addEventListener('click', () => {
+    fillForm(preset);
+    serverApiKeyInput.focus();
+  });
+}
+
+serverEndpointInput.addEventListener('input', syncPresetSelection);
+serverModelInput.addEventListener('input', syncPresetSelection);
 
 addServerBtn.addEventListener('click', () => {
   editingServerId = null;
   formTitle.textContent = '서버 추가';
-  serverNameInput.value = '';
-  serverEndpointInput.value = '';
-  serverModelInput.value = '';
-  serverApiKeyInput.value = '';
-  serverApiKeyInput.placeholder = 'sk-...';
-  patGuide.style.display = 'none';
-  setFormStatus('', '');
+  fillForm({});
   showView('viewServerForm');
 });
 
-// --- GitHub Models 프리셋 ---
-
-const presetGithub = document.getElementById('presetGithub');
-const patGuide = document.getElementById('patGuide');
-
-presetGithub.addEventListener('click', () => {
-  serverNameInput.value = 'GitHub GPT-4o-mini';
-  serverEndpointInput.value = 'https://models.github.ai/inference';
-  serverModelInput.value = 'gpt-4o-mini';
-  serverApiKeyInput.value = '';
-  serverApiKeyInput.placeholder = 'github_pat_...';
-  patGuide.style.display = 'block';
-  serverApiKeyInput.focus();
-});
-
-// --- OpenAI 프리셋 ---
-
-document.getElementById('presetOpenAI4o').addEventListener('click', () => {
-  serverNameInput.value = 'OpenAI GPT-4o-mini';
-  serverEndpointInput.value = 'https://api.openai.com/v1';
-  serverModelInput.value = 'gpt-4o-mini';
-  serverApiKeyInput.value = '';
-  serverApiKeyInput.placeholder = 'sk-...';
-  patGuide.style.display = 'none';
-  serverApiKeyInput.focus();
-});
-
-document.getElementById('presetOpenAI5').addEventListener('click', () => {
-  serverNameInput.value = 'OpenAI GPT-5-mini';
-  serverEndpointInput.value = 'https://api.openai.com/v1';
-  serverModelInput.value = 'gpt-5-mini';
-  serverApiKeyInput.value = '';
-  serverApiKeyInput.placeholder = 'sk-...';
-  patGuide.style.display = 'none';
-  serverApiKeyInput.focus();
-});
-
-document.getElementById('patGuideLink').addEventListener('click', (e) => {
+$('patGuideLink').addEventListener('click', (e) => {
   e.preventDefault();
   chrome.tabs.create({ url: 'https://github.com/settings/tokens?type=beta' });
 });
@@ -323,13 +470,8 @@ document.getElementById('patGuideLink').addEventListener('click', (e) => {
 function openEditForm(server) {
   editingServerId = server.id;
   formTitle.textContent = '서버 편집';
-  serverNameInput.value = server.name;
-  serverEndpointInput.value = server.endpoint;
-  serverModelInput.value = server.model;
-  serverApiKeyInput.value = server.apiKey;
-  serverApiKeyInput.placeholder = 'sk-...';
-  patGuide.style.display = 'none';
-  setFormStatus('', '');
+  // 키는 password 입력이라 화면에는 가려져 표시된다
+  fillForm(server);
   showView('viewServerForm');
 }
 
@@ -348,28 +490,29 @@ saveServerBtn.addEventListener('click', async () => {
   const model = serverModelInput.value.trim();
   const apiKey = serverApiKeyInput.value.trim();
 
-  if (!name || !endpoint || !model) {
-    const missing = [];
-    if (!name) missing.push('서버 이름');
-    if (!endpoint) missing.push('Endpoint URL');
-    if (!model) missing.push('Model');
-    setFormStatus(`${missing.join(', ')}을(를) 입력해 주세요.`, 'error');
+  const missing = [
+    [name, '서버 이름', serverNameInput],
+    [endpoint, '엔드포인트 URL', serverEndpointInput],
+    [model, '모델', serverModelInput],
+  ].filter(([value]) => !value);
+  if (missing.length) {
+    setFormStatus(`${missing.map(([, label]) => label).join(', ')}을(를) 입력해 주세요.`, missing.map(([, , input]) => input));
+    missing[0][2].focus();
     return;
   }
 
   if (!isValidEndpoint(endpoint)) {
-    setFormStatus('Endpoint는 http:// 또는 https:// 로 시작해야 합니다.', 'error');
+    setFormStatus('http:// 또는 https://로 시작해야 합니다.', [serverEndpointInput]);
+    serverEndpointInput.focus();
     return;
   }
 
   if (editingServerId) {
-    // 편집
     const idx = aiServers.findIndex((s) => s.id === editingServerId);
     if (idx !== -1) {
       aiServers[idx] = { ...aiServers[idx], name, endpoint, model, apiKey };
     }
   } else {
-    // 추가
     aiServers.push({ id: crypto.randomUUID(), name, endpoint, model, apiKey });
   }
 
@@ -395,49 +538,4 @@ async function deleteServer(id) {
   await chrome.storage.local.set({ aiServers });
   renderEngineOptions();
   renderServerList();
-}
-
-// --- 번역 ---
-
-translateBtn.addEventListener('click', async () => {
-  translateBtn.disabled = true;
-  translateBtn.textContent = '번역 중...';
-  setStatus('페이지를 번역하고 있습니다...', '');
-
-  try {
-    const response = await sendToActiveTab({
-      action: 'translate',
-      targetLang: targetLangSelect.value,
-      engine: engineSelect.value,
-    });
-    if (response?.busy) {
-      setStatus('이미 번역이 진행 중입니다.', '');
-    } else if (response?.success) {
-      setStatus(response.count > 0 ? `번역 완료! (${response.count}개 블록)` : '번역 완료!', 'success');
-    } else {
-      setStatus(response?.error || '번역에 실패했습니다.', 'error');
-    }
-  } catch (err) {
-    setStatus(err.message || '오류가 발생했습니다.', 'error');
-  } finally {
-    translateBtn.disabled = false;
-    translateBtn.textContent = '번역';
-  }
-});
-
-// --- 번역 제거 ---
-
-removeBtn.addEventListener('click', async () => {
-  try {
-    // 제거는 content script가 있을 때만 의미가 있으므로 주입하지 않는다
-    const response = await sendToActiveTab({ action: 'remove' }, { inject: false });
-    if (response?.success) setStatus('번역이 제거되었습니다.', '');
-  } catch {
-    // 접근할 수 없는 페이지 — 제거할 번역도 없다
-  }
-});
-
-function setStatus(message, type) {
-  status.textContent = message;
-  status.className = 'status' + (type ? ` ${type}` : '');
 }

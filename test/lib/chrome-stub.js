@@ -16,6 +16,7 @@
     maxInflight: 0,    // 동시에 진행된 Google 요청 수의 최댓값
     failOnce: new Set(), // 이 텍스트의 Google 번역은 한 번 실패한다
     aiFail: false,     // true면 AI 요청이 401로 실패한다
+    googleReply: (text) => '번역:' + text, // Google 번역 결과 (테스트에서 바꿔 쓸 수 있다)
     onSend: null,      // background로 메시지가 떠나는 순간 불린다 (경합 상황을 만들 때 사용)
 
     // 팝업이 content script에 메시지를 보내는 것을 흉내 낸다
@@ -33,7 +34,7 @@
         T.failOnce.delete(message.text);
         return { success: false, error: '429' };
       }
-      return { success: true, translated: '번역:' + message.text };
+      return { success: true, translated: T.googleReply(message.text) };
     }
     // 허용 목록 자체는 test/pages/background.html이 실제 background.js로 검증한다.
     // 여기서는 aiServers만 막아, content script가 그것 없이 동작하는지 본다.
@@ -72,6 +73,7 @@
   window.chrome = {
     runtime: {
       lastError: null,
+      getURL: (path) => '/' + path,
       onMessage: { addListener: (fn) => T.listeners.push(fn) },
       sendMessage(message, callback) {
         T.sent.push(clone(message));

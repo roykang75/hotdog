@@ -8,7 +8,7 @@
     getTranslateSettings,
     transCache, loadCache, saveCache, cacheKey,
     translateTextGoogle, translateTextWithAI,
-    ensureUiRoot, isInsideUi,
+    ensureUiRoot, isInsideUi, icon,
   } = H.imports;
 
   let selectionTooltip = null;
@@ -31,16 +31,23 @@
     tip.setAttribute('data-agent-ignore', 'true');
     const body = document.createElement('div');
     body.className = 'hotdog-selection-body';
-    const loader = document.createElement('span');
-    loader.className = 'hotdog-selection-loading';
-    loader.textContent = '번역 중…';
-    body.appendChild(loader);
+    setSelectionContent(body, 'loader-circle', 'hotdog-selection-loading', '번역 중…');
+    tip.setAttribute('role', 'status');
     tip.appendChild(body);
     ensureUiRoot().appendChild(tip);
 
     selectionTooltip = tip;
     selectionAnchorRect = rangeRect;
     positionSelectionTooltip();
+  }
+
+  // 말풍선 내용: 아이콘 + 문구. 문구는 페이지·번역 결과에서 온 문자열이라 텍스트로만 넣는다.
+  function setSelectionContent(body, iconName, className, text) {
+    body.innerHTML = icon(iconName, 18, iconName === 'loader-circle' ? 'hotdog-spin' : '');
+    const span = document.createElement('span');
+    span.className = className;
+    span.textContent = text;
+    body.appendChild(span);
   }
 
   function positionSelectionTooltip() {
@@ -68,11 +75,9 @@
     if (!selectionTooltip) return;
     const body = selectionTooltip.querySelector('.hotdog-selection-body');
     if (!body) return;
-    body.textContent = '';
-    const span = document.createElement('span');
-    span.className = isError ? 'hotdog-selection-error' : 'hotdog-selection-text';
-    span.textContent = text;
-    body.appendChild(span);
+    if (isError) setSelectionContent(body, 'circle-alert', 'hotdog-selection-error', text);
+    else setSelectionContent(body, 'languages', 'hotdog-selection-text', text);
+    // 로딩 → 결과 → 오류로 바뀔 때마다 크기가 달라지므로 위치를 다시 잡는다
     positionSelectionTooltip();
   }
 
@@ -138,7 +143,7 @@
           updateSelectionTooltip(translated || '번역 결과가 없습니다.', !translated);
         } catch (err) {
           if (reqId !== selectionRequestId) return;
-          updateSelectionTooltip('번역 실패: ' + (err.message || '알 수 없는 오류'), true);
+          updateSelectionTooltip('선택한 문장을 번역하지 못했습니다.' + (err.message ? '\n' + err.message : ''), true);
         }
       }, 10);
     });

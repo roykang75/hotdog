@@ -13,6 +13,7 @@ zip -r "$OUTPUT" \
   popup.html \
   popup.js \
   popup.css \
+  icons.js \
   background.js \
   content/ \
   content.css \

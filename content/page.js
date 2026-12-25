@@ -50,7 +50,7 @@
 
   async function handleTranslate({ targetLang, ai, engineKey }) {
     // 번역이 진행 중일 때 다시 호출되면 중복 번역이 누적되므로 차단
-    if (state.isTranslating) return { count: 0, subtitleCount: 0, busy: true };
+    if (state.isTranslating) return { count: 0, cachedCount: 0, subtitleCount: 0, busy: true };
     state.isTranslating = true;
     try {
     removeTranslations();
@@ -61,6 +61,7 @@
     const useAI = !!ai;
 
     let translatedCount = 0;
+    let cachedCount = 0; // 그중 저장된 번역(캐시)으로 채운 수
 
     for (let i = 0; i < elements.length; i += BATCH_SIZE) {
       const batch = elements.slice(i, i + BATCH_SIZE);
@@ -73,7 +74,7 @@
         const key = cacheKey(texts[idx], targetLang, engineKey);
         const cached = cacheGet(key);
         if (cached) {
-          if (replaceWithTranslation(loaders[idx], batch[idx], cached, texts[idx])) translatedCount++;
+          if (replaceWithTranslation(loaders[idx], batch[idx], cached, texts[idx])) { translatedCount++; cachedCount++; }
         } else {
           uncachedIndices.push(idx);
         }
@@ -126,13 +127,33 @@
       showErrorToast('번역된 내용이 없습니다. 번역 요청이 실패했거나 이미 대상 언어일 수 있습니다.');
     }
 
-    // 팝업·단축키·FAB 어느 경로로 번역했든 FAB이 "번역됨" 상태를 알도록 여기서 기록
-    state.pageTranslated = true;
-    return { count: translatedCount, subtitleCount: 0 };
+    return { count: translatedCount, cachedCount, subtitleCount: 0 };
     } finally {
       state.isTranslating = false;
+      // 팝업·단축키·FAB 어느 경로로 번역했든 "번역됨" 상태를 알도록 여기서 기록한다.
+      // 기준은 화면에 실제로 붙은 번역문이다: 도중에 실패해도 일부가 붙었으면 제거할 수 있어야 하고,
+      // 하나도 붙지 않았으면 번역된 것으로 치지 않는다.
+      state.pageTranslated = hasTranslations();
       stateChanged();
     }
+  }
+
+  // 화면(같은 출처 iframe 포함)에 번역문이 실제로 남아 있는지
+  function hasTranslations() {
+    if (document.querySelector('.hotdog-translation')) return true;
+    return getSameOriginFrameDocs().some((doc) => doc.querySelector('.hotdog-translation'));
+  }
+
+  // 페이지가 스스로 본문을 갈아 끼워(새로고침 없는 이동) 번역문이 사라졌으면 상태를 내린다.
+  // 번역 여부를 보고 동작을 고르는 쪽(팝업 상태 조회, FAB 클릭)이 판단 직전에 부른다.
+  function syncTranslatedState() {
+    if (state.isTranslating || !state.pageTranslated || hasTranslations()) return;
+    state.pageTranslated = false;
+    if (state.translationHidden) {
+      state.translationHidden = false;
+      document.body.classList.remove('hotdog-hide-translation');
+    }
+    stateChanged();
   }
 
   const TRANSLATION_NODE_SELECTOR =
@@ -157,6 +178,6 @@
   }
 
   Object.assign(H, {
-    handleTranslate, removeTranslations,
+    handleTranslate, removeTranslations, syncTranslatedState,
   });
 })();
