@@ -10,10 +10,11 @@
 <script>
 (async () => {
   // content script가 하듯 CustomEvent로 자막을 요청한다
-  const requestSubs = () => new Promise((resolve) => {
+  const requestResult = (options = {}) => new Promise((resolve) => {
     document.addEventListener('hotdog-subs-result', (e) => resolve(JSON.parse(e.detail)), { once: true });
-    document.dispatchEvent(new CustomEvent('hotdog-fetch-subs'));
+    document.dispatchEvent(new CustomEvent('hotdog-fetch-subs', { detail: JSON.stringify(options) }));
   });
+  const requestSubs = async () => (await requestResult()).subs;
   // 플레이어가 자막을 받아 가는 것을 흉내 낸다 → fetch 인터셉트가 캡처
   const playerFetches = async (kind, fmt) => {
     await (await fetch(`/timedtext?kind=${kind}&fmt=${fmt}`)).text();
@@ -62,6 +63,150 @@
     });
     document.body.appendChild(player);
     assertEqual(await requestSubs(), [{ startMs: 0, endMs: 1000, text: 'json line' }], 'ASR이 아닌 트랙 사용');
+    player.remove();
+  });
+
+  test('자막 트랙이 없는 영상은 기다리지 않고 바로 "자막 없음"으로 답한다', async () => {
+    resetCapture();
+    history.replaceState(null, '', '?v=nocc');
+    const player = document.createElement('div');
+    player.id = 'movie_player';
+    let activated = 0;
+    player.loadModule = () => { activated++; };
+    player.getPlayerResponse = () => ({ videoDetails: { videoId: 'nocc' } });
+    document.body.appendChild(player);
+    const started = performance.now();
+    assertEqual(await requestResult({ id: 7 }), { id: 7, subs: [], reason: 'no-tracks' }, '요청의 id를 그대로 돌려준다');
+    assert(performance.now() - started < 300, '재시도하며 기다리지 않음');
+    assertEqual(activated, 0, '자막 모듈을 켜 보지 않음');
+
+    // 플레이어 응답이 이전 영상 것이면(SPA 이동 직후) 자막이 없다고 단정하지 않는다
+    player.getPlayerResponse = () => ({ videoDetails: { videoId: 'previous' } });
+    player.loadModule = undefined;
+    assertEqual((await requestResult()).reason, 'load-failed');
+    player.remove();
+  });
+
+  // 자막을 켜야만 받을 수 있는 영상의 가짜 플레이어 (직접 받기는 ASR이라 건너뛴다)
+  function fakeAsrPlayer({ delivers }) {
+    const player = document.createElement('div');
+    player.id = 'movie_player';
+    const log = [];
+    const seenHidden = [];
+    const captionWindow = document.createElement('div');
+    captionWindow.className = 'ytp-caption-window-container';
+    player.appendChild(captionWindow);
+    const hidden = () => player.classList.contains('hotdog-capturing');
+    player.getPlayerResponse = () => ({
+      videoDetails: { videoId: 'asr' },
+      captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ kind: 'asr', languageCode: 'en', baseUrl: '/timedtext?kind=json3' }] } },
+    });
+    player.loadModule = () => { log.push('load'); seenHidden.push(hidden()); };
+    player.unloadModule = () => { log.push('unload'); };
+    player.getOption = () => [{ languageCode: 'en' }];
+    player.setOption = () => {
+      log.push('track');
+      // 실제 플레이어처럼, 트랙을 켜면 "자막 켬"을 사용자 설정으로 저장한다
+      localStorage.setItem('yt-player-caption-persistence', '{"data":"true"}');
+      localStorage.setItem('yt-player-caption-sticky-language', '{"data":"en"}');
+      sessionStorage.setItem('yt-player-caption-language-preferences', '{"data":"[\\"en\\"]"}');
+      seenHidden.push(hidden());
+      if (delivers) fetch('/timedtext?kind=json3&fmt=json3').then((r) => r.text()); // 플레이어가 자막을 받아 간다
+    };
+    document.body.appendChild(player);
+    return { player, log, seenHidden, captionWindow };
+  }
+
+  test('사전 로딩(activate: false)은 플레이어의 자막을 켜지 않는다', async () => {
+    resetCapture();
+    history.replaceState(null, '', '?v=asr');
+    const { player, log } = fakeAsrPlayer({ delivers: true });
+    assertEqual(await requestResult({ id: 1, activate: false }), { id: 1, subs: [], reason: 'need-activate' });
+    assertEqual(log, [], '플레이어를 건드리지 않음');
+    player.remove();
+  });
+
+  test('자막을 켜서 받을 때: 켜기 전에 숨기고, 받은 뒤 끄고 숨김을 푼다', async () => {
+    resetCapture();
+    history.replaceState(null, '', '?v=asr');
+    const { player, log, seenHidden, captionWindow } = fakeAsrPlayer({ delivers: true });
+    const result = await requestResult({ id: 2, activate: true });
+    assertEqual(result.subs, [{ startMs: 0, endMs: 1000, text: 'json line' }]);
+    assertEqual(log, ['load', 'track', 'unload'], '켰다가 끔');
+    assert(seenHidden.every(Boolean), '자막을 켜는 모든 순간에 이미 숨김 표시가 있음');
+    assert(!player.classList.contains('hotdog-capturing'), '끝난 뒤 숨김 해제');
+    assertEqual(captionWindow.style.display, '', '자막 창에 숨김이 남지 않음');
+    player.remove();
+  });
+
+  test('자막을 잠깐 켠 것이 YouTube의 자막 설정으로 남지 않는다 (새로고침 뒤 자막이 켜지지 않게)', async () => {
+    const prefs = () => [localStorage.getItem('yt-player-caption-persistence'), localStorage.getItem('yt-player-caption-sticky-language'), sessionStorage.getItem('yt-player-caption-language-preferences')];
+    for (const [label, delivers] of [['받은 경우', true], ['받지 못한 경우', false]]) {
+      // 사용자가 자막을 꺼 둔 상태
+      localStorage.setItem('yt-player-caption-persistence', '{"data":"false"}');
+      localStorage.removeItem('yt-player-caption-sticky-language');
+      sessionStorage.removeItem('yt-player-caption-language-preferences');
+      localStorage.setItem('unrelated-key', 'keep');
+      resetCapture();
+      history.replaceState(null, '', '?v=asr');
+      const { player, log } = fakeAsrPlayer({ delivers });
+      await requestResult({ id: 9 });
+      assert(log.includes('track'), label + ': 전제 — 트랙을 켰다');
+      assertEqual(prefs(), ['{"data":"false"}', null, null], label + ': 켜기 전 설정 그대로');
+      assertEqual(localStorage.getItem('unrelated-key'), 'keep', '다른 값은 건드리지 않음');
+      player.remove();
+    }
+    // 설정이 아예 없던 경우에는 새로 생긴 값을 지운다
+    localStorage.removeItem('yt-player-caption-persistence');
+    resetCapture();
+    const { player } = fakeAsrPlayer({ delivers: true });
+    await requestResult({ id: 10 });
+    assertEqual(prefs(), [null, null, null], '없던 설정은 없던 대로');
+    player.remove();
+    localStorage.removeItem('unrelated-key');
+  });
+
+  test('겹친 요청은 자막을 한 번만 켠다', async () => {
+    resetCapture();
+    history.replaceState(null, '', '?v=asr');
+    const { player, log } = fakeAsrPlayer({ delivers: true });
+    const results = await new Promise((resolve) => {
+      const got = [];
+      const onResult = (e) => { got.push(JSON.parse(e.detail)); if (got.length === 2) { document.removeEventListener('hotdog-subs-result', onResult); resolve(got); } };
+      document.addEventListener('hotdog-subs-result', onResult);
+      document.dispatchEvent(new CustomEvent('hotdog-fetch-subs', { detail: JSON.stringify({ id: 'a' }) }));
+      document.dispatchEvent(new CustomEvent('hotdog-fetch-subs', { detail: JSON.stringify({ id: 'b' }) }));
+    });
+    assertEqual(results.map((r) => [r.id, r.subs.length]).sort(), [['a', 1], ['b', 1]], '둘 다 자기 id로 자막을 받음');
+    assertEqual(log.filter((x) => x === 'load').length, 1, '자막 모듈은 한 번만 켬');
+    player.remove();
+  });
+
+  test('사용자가 CC를 켜 둔 경우에는 플레이어를 건드리지 않는다', async () => {
+    resetCapture();
+    history.replaceState(null, '', '?v=asr');
+    const { player, log } = fakeAsrPlayer({ delivers: false });
+    const cc = document.createElement('button');
+    cc.className = 'ytp-subtitles-button';
+    cc.setAttribute('aria-pressed', 'true');
+    document.body.appendChild(cc);
+    setTimeout(() => playerFetches('json3', 'json3'), 100); // 플레이어가 스스로 자막을 받아 온다
+    const result = await requestResult({ id: 3 });
+    assertEqual(result.subs.length, 1, '플레이어가 받아 온 자막 사용');
+    assertEqual(log, [], '켜지도 끄지도 않음');
+    assert(!player.classList.contains('hotdog-capturing'), '사용자가 보는 자막을 숨기지 않음');
+    cc.remove();
+    player.remove();
+  });
+
+  test('자막을 켜도 받지 못하면: 켜 둔 자막을 끄고 숨김을 푼다', async () => {
+    resetCapture();
+    history.replaceState(null, '', '?v=asr');
+    const { player, log } = fakeAsrPlayer({ delivers: false });
+    const result = await requestResult({ id: 4 });
+    assertEqual([result.subs, result.reason], [[], 'load-failed']);
+    assertEqual(log.at(-1), 'unload', '켜 둔 채로 두지 않음');
+    assert(!player.classList.contains('hotdog-capturing'), '숨김 해제');
     player.remove();
   });
 

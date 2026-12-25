@@ -7,7 +7,7 @@
   const {
     isYouTubeWatch, getTranslateSettings,
     transCache, loadCache, saveCache, cacheKey, cacheGet,
-    translateTextGoogle, translateTextWithAI,
+    translateTextGoogle, translateTextWithAI, showErrorToast,
   } = H.imports;
 
   let subtitleSyncHandler = null;
@@ -25,29 +25,33 @@
   /**
    * MAIN world의 youtube-main.js에 자막 데이터 요청.
    * CustomEvent로 통신하여 페이지 컨텍스트의 인증된 fetch를 활용.
+   * activate가 false면 플레이어의 자막을 켜지 않는 방법만 쓴다 (youtube-main.js 참고).
    */
-  function fetchSubtitlesFromMainWorld() {
+  let subsRequestSeq = 0;
+  function fetchSubtitlesFromMainWorld({ activate = true } = {}) {
     return new Promise((resolve) => {
+      const id = ++subsRequestSeq;
       let settled = false;
-
-      const handler = (e) => {
+      const finish = (value) => {
         if (settled) return;
         settled = true;
         document.removeEventListener('hotdog-subs-result', handler);
-        try { resolve(JSON.parse(e.detail)); }
-        catch { resolve([]); }
+        resolve(value);
+      };
+
+      const handler = (e) => {
+        let result;
+        try { result = JSON.parse(e.detail); } catch { return; }
+        // 겹쳐 보낸 다른 요청의 응답은 그 요청이 받는다
+        if (result?.id !== undefined && result.id !== id) return;
+        finish({ subs: result?.subs || [], reason: result?.reason || null });
       };
       document.addEventListener('hotdog-subs-result', handler);
 
-      // MAIN world의 youtube-main.js에 요청 전송
-      document.dispatchEvent(new CustomEvent('hotdog-fetch-subs'));
+      // MAIN world의 youtube-main.js에 요청 전송 (세계 사이로는 문자열만 넘긴다)
+      document.dispatchEvent(new CustomEvent('hotdog-fetch-subs', { detail: JSON.stringify({ id, activate }) }));
 
-      setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        document.removeEventListener('hotdog-subs-result', handler);
-        resolve([]);
-      }, 15000);
+      setTimeout(() => finish({ subs: [], reason: 'load-failed' }), 15000);
     });
   }
 
@@ -243,39 +247,60 @@
     return merged;
   }
 
-  // 자막 사전 로딩 캐시
-  let prefetchedSubs = null;
-  let prefetchVideoId = null;
+  // 자막 사전 로딩
+  //   영상에 들어왔을 때: 플레이어를 건드리지 않는 방법만 (activate=false)
+  //     — 번역을 쓰지 않는 사람의 화면에서 YouTube 자막이 켜졌다 꺼지지 않게
+  //   번역 버튼에 마우스를 올리거나 포커스했을 때: 필요하면 플레이어의 자막을 잠깐 켜서라도 (activate=true)
+  //     — 누르기까지의 짧은 시간을 벌어 둔다
+  const newPrefetch = (videoId = null) => ({
+    videoId, subs: null, noTracks: false,
+    tried: { passive: false, active: false },
+    pending: null, pendingActive: false,
+  });
+  let prefetch = newPrefetch();
 
-  async function prefetchSubtitles() {
-    if (!isYouTubeWatch()) return;
+  // force: 이미 시도했더라도 다시 받는다 (버튼을 눌렀을 때의 재시도)
+  function prefetchSubtitles({ activate = false, force = false } = {}) {
+    if (!isYouTubeWatch()) return Promise.resolve();
     const vid = getVideoId();
-    if (!vid || vid === prefetchVideoId) return;
-    prefetchVideoId = vid;
-    prefetchedSubs = null;
+    if (!vid) return Promise.resolve();
+    if (prefetch.videoId !== vid) prefetch = newPrefetch(vid);
+    const state = prefetch;
+    if (state.subs || state.noTracks) return Promise.resolve();
+    // 진행 중인 요청이 이번 것 이상이면 그 결과를 함께 기다린다
+    if (state.pending && (state.pendingActive || !activate)) return state.pending;
+    const kind = activate ? 'active' : 'passive';
+    if (state.tried[kind] && !force) return Promise.resolve();
+    state.tried[kind] = true;
 
-    try {
-      const rawSubs = await fetchSubtitlesFromMainWorld();
-      if (rawSubs.length > 0) {
-        prefetchedSubs = rawSubs;
-      }
-    } catch {}
+    const run = (async () => {
+      try {
+        const { subs, reason } = await fetchSubtitlesFromMainWorld({ activate });
+        if (state !== prefetch) return; // 그 사이 다른 영상으로 이동
+        if (subs.length > 0) state.subs = subs;
+        else if (reason === 'no-tracks') state.noTracks = true;
+      } catch { /* 실패하면 눌렀을 때 다시 시도한다 */ }
+    })();
+    state.pending = run;
+    state.pendingActive = activate;
+    run.finally(() => { if (state.pending === run) state.pending = null; });
+    return run;
   }
 
+  // 반환: { count, reason } — count가 0이면 reason이 이유를 알려 준다
+  //   'no-tracks' 영상에 자막이 없음 / 'load-failed' 자막을 받지 못함 / 'moved' 다른 영상으로 이동
   async function handleYouTubeSubtitles(settings) {
-    if (!isYouTubeWatch()) return 0;
+    if (!isYouTubeWatch()) return { count: 0, reason: 'moved' };
 
     try {
       const videoId = getVideoId();
-      let rawSubs;
-      if (prefetchedSubs && prefetchVideoId === videoId) {
-        rawSubs = prefetchedSubs;
-      } else {
-        rawSubs = await fetchSubtitlesFromMainWorld();
-      }
+      // 사전 로딩 결과가 있으면 쓰고, 진행 중이면 그것을 기다리고, 없으면 지금 받는다
+      await prefetchSubtitles({ activate: true, force: true });
+      const rawSubs = (prefetch.videoId === videoId && prefetch.subs) || [];
+      const reason = prefetch.videoId === videoId && prefetch.noTracks ? 'no-tracks' : 'load-failed';
       // 자막을 기다리는 동안 다른 영상으로 이동했다면 이전 영상 자막을 띄우지 않는다
-      if (getVideoId() !== videoId) { return 0; }
-      if (rawSubs.length === 0) { return 0; }
+      if (getVideoId() !== videoId) { return { count: 0, reason: 'moved' }; }
+      if (rawSubs.length === 0) { return { count: 0, reason }; }
 
       const subtitles = mergeSubtitles(rawSubs);
 
@@ -283,7 +308,7 @@
       for (const s of subtitles) s.translatedText = s.text;
 
       const overlay = createSubtitleOverlay();
-      if (!overlay) { return 0; }
+      if (!overlay) { return { count: 0, reason: 'load-failed' }; }
 
       // 오버레이 즉시 시작 (원본 영어 자막 먼저 표시)
       startSubtitleSync(subtitles);
@@ -298,9 +323,9 @@
         () => (video ? video.currentTime * 1000 : 0)
       ).catch(() => {});
 
-      return subtitles.length;
+      return { count: subtitles.length, reason: null };
     } catch {
-      return 0;
+      return { count: 0, reason: 'load-failed' };
     }
   }
 
@@ -313,7 +338,12 @@
       + `<span class="hotdog-yt-spinner">${window.HotdogIcons.svg('loader-circle', 13)}</span>`
       + '<span class="hotdog-yt-dot"></span></span>';
   }
-  const YT_LABELS = { idle: '자막 번역', loading: '번역 중…', active: '자막 제거', none: '자막 없음' };
+  const YT_LABELS = { idle: '자막 번역', loading: '번역 중…', active: '자막 제거', none: '자막 없음', failed: '자막을 불러오지 못함' };
+  // 번역을 시작하지 못했을 때 화면에 띄우는 안내 (버튼의 툴팁만으로는 이유가 보이지 않는다)
+  const YT_FAIL_MESSAGES = {
+    'no-tracks': '이 영상에는 자막이 없습니다.\n자막(CC)이 있는 영상에서만 번역할 수 있습니다.',
+    'load-failed': '자막을 불러오지 못했습니다.\n잠시 후 다시 시도해 주세요.',
+  };
 
   // 컨트롤 바에서 hotdog 버튼 중복 제거 — 첫 번째만 남기고 나머지 삭제
   function dedupeYouTubeButtons() {
@@ -368,6 +398,10 @@
     btn.innerHTML = ytButtonMarkup();
     setYtButtonState(btn, 'idle');
     btn.addEventListener('click', onYtBtnClick);
+    // 누르기 직전에 자막을 미리 받아 둔다 (끄려고 다가온 경우에는 받을 필요가 없다)
+    const warmUp = () => { if (!ytSubtitleActive) prefetchSubtitles({ activate: true }); };
+    btn.addEventListener('mouseenter', warmUp);
+    btn.addEventListener('focus', warmUp);
     rightControls.insertBefore(btn, rightControls.firstChild);
     ytSubtitleBtn = btn;
 
@@ -401,8 +435,9 @@
     setYtButtonState(btn, 'loading');
 
     let count = 0;
+    let reason = 'load-failed';
     try {
-      count = await handleYouTubeSubtitles(settings);
+      ({ count, reason } = await handleYouTubeSubtitles(settings));
     } catch {}
 
     // 그 사이 다른 영상으로 이동해 버튼이 새로 만들어졌다면 새 버튼 상태는 건드리지 않는다
@@ -412,9 +447,11 @@
       ytSubtitleActive = true;
       setYtButtonState(btn, 'active');
     } else {
-      setYtButtonState(btn, 'none');
+      const failState = reason === 'no-tracks' ? 'none' : 'failed';
+      setYtButtonState(btn, failState);
+      if (YT_FAIL_MESSAGES[reason]) showErrorToast(YT_FAIL_MESSAGES[reason]);
       setTimeout(() => {
-        if (btn === ytSubtitleBtn && !ytSubtitleActive && btn.dataset.state === 'none') setYtButtonState(btn, 'idle');
+        if (btn === ytSubtitleBtn && !ytSubtitleActive && btn.dataset.state === failState) setYtButtonState(btn, 'idle');
       }, 2000);
     }
   }
@@ -422,8 +459,7 @@
   // YouTube SPA 네비게이션 시 자막 오버레이 자동 제거 + 버튼 재생성 + 사전 로딩
   document.addEventListener('yt-navigate-finish', () => {
     stopSubtitleSync();
-    prefetchedSubs = null;
-    prefetchVideoId = null;
+    prefetch = newPrefetch();
     setTimeout(() => {
       initYouTubeButton();
       prefetchSubtitles();

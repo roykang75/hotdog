@@ -81,10 +81,16 @@
   width: 48px;
   height: 100%;
   vertical-align: top;
+  position: relative;
 }
 
+/* 버튼 한가운데에 둔다. YouTube의 .ytp-button 규칙이 버튼의 display를 덮어써서
+   flex 가운데 정렬은 먹지 않으므로, 버튼의 display와 무관하게 절대 위치로 맞춘다. */
 .hotdog-yt-icon {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: -13.5px 0 0 -13.5px;
   display: block;
   width: 27px;
   height: 27px;
@@ -129,8 +135,22 @@
   animation: hotdog-spin 0.9s linear infinite;
 }
 
-.hotdog-yt-spinner svg {
+/* 자막을 받으려고 플레이어의 자막을 잠깐 켜 둔 동안에는 YouTube 자막이 화면에 나오지 않게 한다
+   (youtube-main.js가 켜기 전에 이 표시를 달고, 끝나면 뗀다) */
+.hotdog-capturing .ytp-caption-window-container {
+  display: none !important;
+}
+
+/* YouTube는 플레이어 버튼 안의 svg에 padding: 8px 12px 과 그림자를 준다.
+   padding이 붙으면 고리가 13px 상자 밖으로 밀려 회전축에서 14px쯤 벗어난 채 공전하므로 없앤다. */
+.hotdog-yt-btn .hotdog-yt-spinner > svg {
   display: block;
+  width: 13px;
+  height: 13px;
+  padding: 0 !important;
+  margin: 0;
+  box-sizing: border-box;
+  filter: none !important;
 }
 
 .hotdog-yt-dot {

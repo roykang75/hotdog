@@ -118,6 +118,7 @@
   // --- 자막 본문 확보 ---
   // 순서: ① 플레이어가 이미 받아 간 자막(인터셉트로 캡처) → ② 트랙 URL 직접 fetch
   //       → ③ 자막 트랙을 켜서 플레이어가 요청하게 만든 뒤 캡처
+  // ①②는 플레이어를 건드리지 않는다. ③은 플레이어의 자막을 잠깐 켜므로 요청이 허락할 때만 쓴다.
 
   // 여러 소스에서 캡션 트랙 목록을 찾는다 (SPA 이동 직후에는 소스마다 갱신 시점이 다르다)
   function getCaptionTracks(player) {
@@ -149,50 +150,130 @@
     }
   }
 
-  // ③ captions 모듈을 로드하고 트랙을 켜서 플레이어가 자막을 요청하게 한 뒤, 인터셉트로 받는다.
-  async function captureByActivatingTrack(player, tracks) {
-    if (!player.loadModule) return null;
-    player.loadModule('captions');
-
-    for (let attempt = 0; attempt < 8; attempt++) {
-      await new Promise((r) => setTimeout(r, attempt === 0 ? 300 : 800));
-
-      if (capturedSubtitleData) {
-        // 켜 둔 자막을 다시 끈다 (사용자가 CC를 켠 것이 아니므로)
-        try { player.unloadModule('captions'); } catch {}
-        return capturedSubtitleData;
-      }
-
-      // 트랙 활성화 시도 (플레이어의 tracklist 우선, 없으면 playerResponse의 트랙)
-      const tracklist = player.getOption?.('captions', 'tracklist');
-      const trackToSet = tracklist?.[0] || (tracks[0] ? { languageCode: tracks[0].languageCode } : null);
-      if (trackToSet) {
-        try {
-          player.setOption('captions', 'track', trackToSet);
-          // YouTube 자체 자막 표시 즉시 숨김
-          const captionWindow = document.querySelector('.ytp-caption-window-container');
-          if (captionWindow) captionWindow.style.display = 'none';
-        } catch {}
-      }
-    }
-    return null;
+  // 지금 보고 있는 영상에 자막 트랙이 하나도 없다고 확신할 수 있는지.
+  // 플레이어 응답이 현재 주소의 영상 것일 때만 믿는다 (SPA 이동 직후에는 이전 영상 응답이 남아 있을 수 있다).
+  function hasNoCaptionTracks(player) {
+    const pr = player.getPlayerResponse?.();
+    const videoId = new URLSearchParams(location.search).get('v');
+    if (!pr || !videoId || pr.videoDetails?.videoId !== videoId) return false;
+    return !(pr.captions?.playerCaptionsTracklistRenderer?.captionTracks?.length > 0);
   }
 
-  async function loadSubtitleText() {
-    if (capturedSubtitleData) return capturedSubtitleData; // ①
+  // ③ 자막 트랙을 켜서 플레이어가 자막을 요청하게 한 뒤, 인터셉트로 받는다.
+  //    켜 둔 동안 YouTube 자막이 화면에 그려지지 않도록, 켜기 전에 플레이어에 표시를 달아
+  //    CSS(content.css의 .hotdog-capturing)로 자막 창을 숨기고, 끝나면 반드시 원래대로 돌린다.
+  let activating = null; // 진행 중인 ③ — 겹쳐 요청되면 같은 결과를 함께 기다린다
+  function captureByActivatingTrack(player, tracks) {
+    if (!activating) {
+      activating = runTrackActivation(player, tracks).finally(() => { activating = null; });
+    }
+    return activating;
+  }
+
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // YouTube는 자막 트랙을 켜면 "자막 켬"과 언어를 사용자 설정으로 저장한다
+  // (localStorage의 yt-player-caption-persistence 등). 우리가 잠깐 켠 것이 저장되면
+  // 새로고침했을 때 YouTube 자막이 켜진 채로 뜨므로, 켜기 전 값을 떠 두었다가 그대로 되돌린다.
+  const CAPTION_PREF_PREFIX = 'yt-player-caption';
+  function snapshotCaptionPrefs() {
+    return [localStorage, sessionStorage].map((storage) => {
+      const saved = {};
+      try {
+        for (let i = 0; i < storage.length; i++) {
+          const key = storage.key(i);
+          if (key.startsWith(CAPTION_PREF_PREFIX)) saved[key] = storage.getItem(key);
+        }
+      } catch { /* 저장소 접근이 막힌 경우 */ }
+      return { storage, saved };
+    });
+  }
+
+  function restoreCaptionPrefs(snapshot) {
+    for (const { storage, saved } of snapshot) {
+      try {
+        const current = [];
+        for (let i = 0; i < storage.length; i++) {
+          const key = storage.key(i);
+          if (key.startsWith(CAPTION_PREF_PREFIX)) current.push(key);
+        }
+        for (const key of current) if (!(key in saved)) storage.removeItem(key); // 우리가 켜면서 새로 생긴 값
+        for (const [key, value] of Object.entries(saved)) {
+          if (storage.getItem(key) !== value) storage.setItem(key, value);
+        }
+      } catch { /* 되돌리지 못해도 자막 수신 결과에는 영향이 없다 */ }
+    }
+  }
+
+  async function runTrackActivation(player, tracks) {
+    if (!player.loadModule) return null;
+
+    // 사용자가 이미 자막(CC)을 켜 두었다면 플레이어가 곧 자막을 받아 온다 — 아무것도 건드리지 않고 기다린다
+    const ccButton = document.querySelector('.ytp-subtitles-button');
+    if (ccButton?.getAttribute('aria-pressed') === 'true') {
+      for (let attempt = 0; attempt < 8 && !capturedSubtitleData; attempt++) await wait(400);
+      return capturedSubtitleData;
+    }
+
+    const captionPrefs = snapshotCaptionPrefs();
+    player.classList.add('hotdog-capturing'); // 켜기 전에 먼저 숨긴다
+    try {
+      player.loadModule('captions');
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await wait(attempt === 0 ? 300 : 800);
+        if (capturedSubtitleData) return capturedSubtitleData;
+
+        // 트랙 활성화 시도 (플레이어의 tracklist 우선, 없으면 playerResponse의 트랙)
+        const tracklist = player.getOption?.('captions', 'tracklist');
+        const trackToSet = tracklist?.[0] || (tracks[0] ? { languageCode: tracks[0].languageCode } : null);
+        if (trackToSet) {
+          try { player.setOption('captions', 'track', trackToSet); } catch {}
+        }
+      }
+      return null;
+    } finally {
+      // 받았든 못 받았든, 켜 둔 자막을 끄고 숨김을 푼다 (사용자가 CC를 켠 것이 아니므로)
+      try { player.unloadModule('captions'); } catch {}
+      restoreCaptionPrefs(captionPrefs); // 사용자의 자막 설정은 켜기 전 그대로
+      player.classList.remove('hotdog-capturing');
+    }
+  }
+
+  // 반환: { text } 또는 { reason }
+  //   'no-tracks'     영상에 자막이 없음
+  //   'need-activate' 자막은 있지만 플레이어의 자막을 켜야 받을 수 있음 (activate 없이 요청한 경우)
+  //   'load-failed'   자막을 받지 못함
+  async function loadSubtitleText(activate) {
+    if (capturedSubtitleData) return { text: capturedSubtitleData }; // ①
     const player = document.getElementById('movie_player');
-    if (!player) return null;
+    if (!player) return { reason: 'load-failed' };
+    // 자막이 없는 영상은 트랙을 켜 보며 기다릴 이유가 없다 — 바로 알려 준다
+    if (hasNoCaptionTracks(player)) return { reason: 'no-tracks' };
     const tracks = getCaptionTracks(player);
-    return (await fetchTrackDirect(tracks)) || (await captureByActivatingTrack(player, tracks));
+    const direct = await fetchTrackDirect(tracks); // ②
+    if (direct) return { text: direct };
+    if (!activate) return { reason: 'need-activate' };
+    const text = await captureByActivatingTrack(player, tracks); // ③
+    return text ? { text } : { reason: 'load-failed' };
   }
 
   // --- Content script 요청 처리 ---
-  document.addEventListener('hotdog-fetch-subs', async () => {
+  // 요청: detail = JSON { id, activate }
+  //   activate가 false면 플레이어를 건드리지 않는 방법(①②)만 쓴다 (영상에 들어왔을 때의 사전 로딩).
+  //   true(기본)면 필요할 때 ③까지 간다 (사용자가 번역 버튼에 다가왔거나 눌렀을 때).
+  // 응답: detail = JSON { id, subs, reason } — 요청과 같은 id로 돌려준다
+  document.addEventListener('hotdog-fetch-subs', async (e) => {
+    let request = {};
+    try { request = JSON.parse(e.detail) || {}; } catch { /* detail 없이 온 요청 */ }
     let subs = [];
+    let reason = 'load-failed';
     try {
-      const text = await loadSubtitleText();
-      if (text && text.trim()) subs = parseSubtitleText(text);
+      const loaded = await loadSubtitleText(request.activate !== false);
+      if (loaded.reason) reason = loaded.reason;
+      else if (loaded.text.trim()) subs = parseSubtitleText(loaded.text);
     } catch { /* 실패하면 빈 목록으로 응답 */ }
-    document.dispatchEvent(new CustomEvent('hotdog-subs-result', { detail: JSON.stringify(subs) }));
+    // 자막이 비었을 때는 이유를 함께 알려 준다 (content script가 사용자에게 안내)
+    const result = subs.length > 0 ? { id: request.id, subs } : { id: request.id, subs, reason };
+    document.dispatchEvent(new CustomEvent('hotdog-subs-result', { detail: JSON.stringify(result) }));
   });
 })();
