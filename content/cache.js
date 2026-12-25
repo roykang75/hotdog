@@ -4,7 +4,7 @@
   if (!H || H.loaded.has('cache')) return;
   H.loaded.add('cache');
 
-  const { storageGet, storageSet } = H;
+  const { storageGet, storageSet } = H.imports;
 
   const CACHE_MAX = 5000;
 
@@ -71,6 +71,9 @@
     }
     trimCache(CACHE_MAX);
     await writeCache();
+    // 쓰는 도중에 "캐시 삭제"가 왔다면 방금 쓴 것은 삭제 전 내용이다.
+    // 삭제 뒤의 메모리 상태로 다시 써서 옛 항목이 저장소에 되살아나지 않게 한다.
+    if (gen !== cacheGen) await writeCache();
   }
 
   function stringHash(str) {

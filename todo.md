@@ -48,6 +48,7 @@
 - [x] YouTube 자막: 끄면 번역 취소, 재생 위치부터 번역, Google 동시 5개 제한 + 재시도, 자막 캐시, srv3 파싱
 - [x] OTT 사이트에서 FAB 숨김 + 팝업에 플로팅 버튼 표시 스위치
 - [x] 구조 정리: content.js를 content/ 모듈로 분리, 번역·요약 경로 단일화(팝업은 요청만), AI 주소·키는 background만 읽음, 확장 UI를 Shadow DOM으로 격리, 사이트 수집기 표, 브라우저 테스트(test/) 추가
+- [x] 구조 마무리: 저장소를 확장 문맥 전용으로 제한(콘텐츠 스크립트는 background 경유), 모듈 연결 점검(H.imports)·상태 구독, 팝업 Promise 통일, UI CSS의 !important 제거, 테스트 자동 실행(test/run.py + GitHub Actions)
 
 ## Chrome 웹스토어 등록
 

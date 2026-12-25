@@ -1,22 +1,27 @@
 // content script 테스트용 chrome API 대역.
 // 저장소는 메모리 객체, background 서비스워커는 아래 background() 함수가 흉내 낸다.
+// 실제 확장처럼 content script는 chrome.storage에 직접 접근할 수 없고(TRUSTED_CONTEXTS),
+// background에 storageGet/storageSet 메시지를 보내야 한다.
 // 테스트는 window.__test (T) 로 동작을 바꾸고 기록을 확인한다.
 (() => {
   const clone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 
   const T = (window.__test = {
-    store: { targetLang: 'ko', engine: 'google' }, // chrome.storage.local 내용
+    store: { targetLang: 'ko', engine: 'google' }, // 저장소 내용 (background만 접근)
     sent: [],          // background로 보낸 메시지 기록
-    storageReads: [],  // content script가 chrome.storage에서 읽은 키 기록
+    directStorage: [], // content script가 chrome.storage를 직접 부른 기록 (있으면 안 됨)
     listeners: [],     // content script가 등록한 onMessage 리스너
     delayMs: 5,        // background 응답 지연
     inflight: 0,
     maxInflight: 0,    // 동시에 진행된 Google 요청 수의 최댓값
     failOnce: new Set(), // 이 텍스트의 Google 번역은 한 번 실패한다
     aiFail: false,     // true면 AI 요청이 401로 실패한다
+    onSend: null,      // background로 메시지가 떠나는 순간 불린다 (경합 상황을 만들 때 사용)
 
     // 팝업이 content script에 메시지를 보내는 것을 흉내 낸다
     send: (message) => new Promise((resolve) => T.listeners[0](message, null, resolve)),
+    // content script가 background에 읽어 달라고 한 저장소 키
+    requestedKeys: () => T.sent.filter((m) => m.action === 'storageGet').flatMap((m) => m.keys),
     google: () => T.sent.filter((m) => m.action === 'googleTranslate'),
     ai: () => T.sent.filter((m) => m.action === 'aiChat'),
   });
@@ -29,6 +34,17 @@
         return { success: false, error: '429' };
       }
       return { success: true, translated: '번역:' + message.text };
+    }
+    // 허용 목록 자체는 test/pages/background.html이 실제 background.js로 검증한다.
+    // 여기서는 aiServers만 막아, content script가 그것 없이 동작하는지 본다.
+    if (message.action === 'storageGet') {
+      const items = {};
+      for (const k of message.keys) if (k !== 'aiServers' && k in T.store) items[k] = clone(T.store[k]);
+      return { success: true, items };
+    }
+    if (message.action === 'storageSet') {
+      Object.assign(T.store, clone(message.items));
+      return { success: true };
     }
     if (message.action === 'aiServerInfo') {
       const server = (T.store.aiServers || []).find((s) => s.id === message.serverId);
@@ -59,6 +75,7 @@
       onMessage: { addListener: (fn) => T.listeners.push(fn) },
       sendMessage(message, callback) {
         T.sent.push(clone(message));
+        if (T.onSend) T.onSend(message);
         const isGoogle = message.action === 'googleTranslate';
         if (isGoogle) {
           T.inflight++;
@@ -69,23 +86,10 @@
       },
     },
     storage: {
-      local: {
-        get(keys, callback) {
-          const out = {};
-          const list = keys == null ? Object.keys(T.store) : [].concat(keys);
-          T.storageReads.push(...list);
-          for (const k of list) if (k in T.store) out[k] = clone(T.store[k]);
-          return answer(Promise.resolve(out), callback);
-        },
-        set(items, callback) {
-          Object.assign(T.store, clone(items));
-          return answer(Promise.resolve(), callback);
-        },
-        remove(keys, callback) {
-          for (const k of [].concat(keys)) delete T.store[k];
-          return answer(Promise.resolve(), callback);
-        },
-      },
+      local: Object.fromEntries(['get', 'set', 'remove'].map((method) => [method, (arg) => {
+        T.directStorage.push({ method, arg: clone(arg) });
+        return Promise.reject(new Error('Access to storage is not allowed from this context.'));
+      }])),
     },
   };
 

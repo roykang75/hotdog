@@ -28,16 +28,16 @@
   position: fixed;
   bottom: 30px;
   right: 24px;
-  width: 44px !important;
-  height: 44px !important;
-  border-radius: 50% !important;
-  border: none !important;
-  background: #ffffff !important;
-  color: #111827 !important;
-  box-shadow: 0 2px 10px rgba(0,0,0,0.15) !important;
-  font-size: 22px !important;
-  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", system-ui, -apple-system, sans-serif !important;
-  font-weight: normal !important;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: none;
+  background: #ffffff;
+  color: #111827;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.15);
+  font-size: 22px;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", system-ui, -apple-system, sans-serif;
+  font-weight: normal;
   cursor: pointer;
   z-index: 2147483647;
   transition: all 0.2s;
@@ -46,24 +46,30 @@
   justify-content: center;
   user-select: none;
   opacity: 0.7;
-  filter: none !important;
-  -webkit-filter: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  mix-blend-mode: normal !important;
-  text-shadow: none !important;
+  filter: none;
+  -webkit-filter: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  mix-blend-mode: normal;
+  text-shadow: none;
   color-scheme: light;
+}
+
+/* 컨테이너 안의 버튼은 컨테이너가 자리를 잡는다. 아래 상태 규칙(로딩 등)이 position을
+   다시 정할 수 있도록 :where()로 우선순위를 낮춰 그보다 앞에 둔다. */
+:where(.hotdog-fab-container) .hotdog-fab {
+  position: static;
 }
 
 .hotdog-fab:hover {
   opacity: 1;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.2) !important;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.2);
   transform: scale(1.1);
-  background: #ffffff !important;
+  background: #ffffff;
 }
 
 .hotdog-fab--active {
-  background: #fee2e2 !important;
+  background: #fee2e2;
   opacity: 1;
 }
 
@@ -71,15 +77,15 @@
 .hotdog-fab--loading,
 .hotdog-fab--loading:hover {
   background: radial-gradient(circle at 50% 38%,
-    #fcd34d 0%, #f59e0b 58%, #ea580c 100%) !important;
-  color: #ffffff !important;
-  opacity: 1 !important;
-  transform: none !important;
-  position: relative !important;
-  inset: auto !important; /* base의 bottom/right가 relative 오프셋으로 적용돼 FAB이 이동하는 것 방지 */
-  overflow: visible !important;
-  box-shadow: 0 0 16px rgba(234, 88, 12, 0.55) !important;
-  animation: none !important;
+    #fcd34d 0%, #f59e0b 58%, #ea580c 100%);
+  color: #ffffff;
+  opacity: 1;
+  transform: none;
+  position: relative;
+  inset: auto; /* base의 bottom/right가 relative 오프셋으로 적용돼 FAB이 이동하는 것 방지 */
+  overflow: visible;
+  box-shadow: 0 0 16px rgba(234, 88, 12, 0.55);
+  animation: none;
 }
 
 /* 바닥에서 차오르는 열기 글로우 (가운데는 투명 → 🌭 유지) */
@@ -147,81 +153,71 @@
   align-items: center;
   gap: 6px;
   isolation: isolate;
-  filter: none !important;
-  -webkit-filter: none !important;
-  mix-blend-mode: normal !important;
+  filter: none;
+  -webkit-filter: none;
+  mix-blend-mode: normal;
   color-scheme: light;
-}
-
-.hotdog-fab-container .hotdog-fab {
-  position: static;
 }
 
 /* 요약 FAB */
 .hotdog-fab-summary {
-  font-size: 18px;
-  width: 38px;
-  height: 38px;
-  opacity: 0 !important;
-  pointer-events: none !important;
-  transform: scale(0.5) translateY(10px) !important;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.5) translateY(10px);
   transition: all 0.2s;
 }
 
 .hotdog-fab-container:hover .hotdog-fab-summary,
 .hotdog-fab-summary.hotdog-fab--loading {
-  opacity: 0.7 !important;
-  pointer-events: auto !important;
-  transform: scale(1) translateY(0) !important;
+  opacity: 0.7;
+  pointer-events: auto;
+  transform: scale(1) translateY(0);
 }
 
 .hotdog-fab-container:hover .hotdog-fab-summary:hover {
-  opacity: 1 !important;
-  transform: scale(1.1) translateY(0) !important;
+  opacity: 1;
+  transform: scale(1.1) translateY(0);
 }
 
 .hotdog-fab-dragging .hotdog-fab-summary {
-  opacity: 0 !important;
-  pointer-events: none !important;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* 캡처 FAB (상단) — hover 시 위로 나타남 */
 .hotdog-fab-capture {
-  font-size: 16px;
-  width: 38px;
-  height: 38px;
-  opacity: 0 !important;
-  pointer-events: none !important;
-  transform: scale(0.5) translateY(-10px) !important;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.5) translateY(-10px);
   transition: all 0.2s;
 }
 
 .hotdog-fab-container:hover .hotdog-fab-capture {
-  opacity: 0.7 !important;
-  pointer-events: auto !important;
-  transform: scale(1) translateY(0) !important;
+  opacity: 0.7;
+  pointer-events: auto;
+  transform: scale(1) translateY(0);
 }
 
 .hotdog-fab-container:hover .hotdog-fab-capture:hover {
-  opacity: 1 !important;
-  transform: scale(1.1) translateY(0) !important;
+  opacity: 1;
+  transform: scale(1.1) translateY(0);
 }
 
 .hotdog-fab-dragging .hotdog-fab-capture {
-  opacity: 0 !important;
-  pointer-events: none !important;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* 캡처를 위해 FAB 전체를 잠시 숨김 */
 .hotdog-fab-container.hotdog-fab-hidden-capture {
-  opacity: 0 !important;
-  pointer-events: none !important;
-  transition: opacity 0.18s ease !important;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
 }
 
 /* 팝업 스위치를 껐거나 OTT 사이트일 때 FAB을 표시하지 않음 (단축키·팝업 번역은 유지) */
 .hotdog-fab-container.hotdog-fab-hidden {
-  display: none !important;
+  display: none;
 }
 
 /* 요약 슬라이드 카드 */
@@ -352,12 +348,12 @@
 .hotdog-summary-body ul {
   margin: 4px 0;
   padding-left: 20px;
-  list-style-type: disc !important;
+  list-style-type: disc;
 }
 
 .hotdog-summary-body li {
   margin: 3px 0;
-  display: list-item !important;
+  display: list-item;
 }
 
 .hotdog-summary-body p {
@@ -380,8 +376,8 @@
   position: absolute;
   z-index: 2147483647;
   max-width: 360px;
-  background: #ffffff !important;
-  color: #1a1a1a !important;
+  background: #ffffff;
+  color: #1a1a1a;
   border: 1px solid #f0e6d0;
   border-radius: 8px;
   padding: 10px 12px;
@@ -391,9 +387,9 @@
   animation: hotdog-fadein 0.15s ease;
   user-select: text;
   isolation: isolate;
-  filter: none !important;
-  -webkit-filter: none !important;
-  mix-blend-mode: normal !important;
+  filter: none;
+  -webkit-filter: none;
+  mix-blend-mode: normal;
   color-scheme: light;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -414,6 +410,27 @@
 
 .hotdog-selection-text {
   color: #1a1a1a;
+}
+
+/* 에러 토스트 */
+.hotdog-error-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  max-width: 360px;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  background: #1f2328;
+  color: #ffd7d5;
+  font: 500 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  border: 1px solid #f85149;
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.35);
+  cursor: pointer;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 `;
 })();

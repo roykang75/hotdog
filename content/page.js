@@ -5,17 +5,14 @@
   H.loaded.add('page');
 
   const {
-    state,
+    state, stateChanged,
     transCache, loadCache, saveCache, cacheKey, cacheGet,
     translateTextGoogle, translateTextWithAI,
     getTranslatableElements, getSameOriginFrameDocs, refitFrames,
     showErrorToast, hideErrorToast,
-  } = H;
+  } = H.imports;
 
   const BATCH_SIZE = 20;
-
-  // fab.js가 나중에 로드되므로 호출 시점에 찾는다
-  const syncFabUi = () => { if (H.syncFabUi) H.syncFabUi(); };
 
   function addLoading(el) {
     // el이 iframe 문서 소속일 수 있으므로 소유 문서로 노드를 만든다
@@ -57,7 +54,7 @@
     state.isTranslating = true;
     try {
     removeTranslations();
-    syncFabUi();
+    stateChanged();
     await loadCache();
 
     const elements = getTranslatableElements();
@@ -134,12 +131,12 @@
     return { count: translatedCount, subtitleCount: 0 };
     } finally {
       state.isTranslating = false;
-      syncFabUi();
+      stateChanged();
     }
   }
 
   const TRANSLATION_NODE_SELECTOR =
-    '.hotdog-translation, .hotdog-translation-wrap, .hotdog-loading, .hotdog-gmail-subject-wrap';
+    '.hotdog-translation, .hotdog-loading, .hotdog-gmail-subject-wrap';
 
   function removeTranslations() {
     hideErrorToast();
@@ -156,7 +153,7 @@
       document.body.classList.remove('hotdog-hide-translation');
     }
     state.pageTranslated = false;
-    syncFabUi();
+    stateChanged();
   }
 
   Object.assign(H, {

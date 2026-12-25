@@ -10,7 +10,7 @@
     handleTranslate, removeTranslations, summarizePage,
     showErrorToast, setFabVisible,
     initFab, initSelectionTranslation, initKeyboardShortcuts,
-  } = H;
+  } = H.imports;
 
   // action → 처리 함수. 반환값이 그대로 팝업에 응답으로 간다.
   const handlers = {

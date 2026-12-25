@@ -5,17 +5,19 @@
   H.loaded.add('fab');
 
   const {
-    state, storageGet, storageSet, getTranslateSettings,
+    state, onStateChange, storageGet, storageSet, getTranslateSettings,
     handleTranslate, removeTranslations,
     summarizePage, showSummaryCard,
     showErrorToast, ensureUiRoot, uiQuery,
     isEditableTarget,
-  } = H;
+  } = H.imports;
 
   let fabButton = null;
 
   // FAB의 모양·툴팁을 실제 상태(state.isTranslating / state.pageTranslated)에 맞춘다.
   // 상태를 바꾸는 곳이 FAB 클릭만이 아니라 팝업 메시지·단축키도 있으므로 한 곳에서 그린다.
+  // (page.js가 상태를 바꾸고 stateChanged()를 부르면 여기가 불린다)
+  onStateChange(syncFabUi);
   function syncFabUi() {
     if (!fabButton) return;
     fabButton.classList.toggle('hotdog-fab--loading', state.isTranslating);
@@ -207,7 +209,7 @@
         const rightPx = data.fabRightRatio * window.innerWidth;
         fabContainer.style.right = Math.max(10, Math.min(window.innerWidth - 50, rightPx)) + 'px';
       }
-    }).catch(() => {});
+    }).catch(() => applyFabVisibility()); // 설정을 못 읽어도 기본값(표시)으로 보이게
   }
 
   function toggleTranslationVisibility() {
@@ -231,6 +233,6 @@
   }
 
   Object.assign(H, {
-    initFab, syncFabUi, setFabVisible, isFabHiddenSite, initKeyboardShortcuts,
+    initFab, setFabVisible, isFabHiddenSite, initKeyboardShortcuts,
   });
 })();

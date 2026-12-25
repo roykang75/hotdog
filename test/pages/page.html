@@ -122,7 +122,7 @@
     assertEqual(msg.serverId, 's1');
     assertEqual(Object.keys(msg).sort(), ['action', 'messages', 'serverId']);
     assert(!JSON.stringify(T.sent).includes('sk-secret'), 'API 키가 메시지에 실리면 안 됨');
-    assert(!T.storageReads.includes('aiServers'), 'content script는 aiServers(주소·키)를 읽지 않음');
+    assert(!T.requestedKeys().includes('aiServers'), 'content script는 aiServers(주소·키)를 요청하지 않음');
     assert(document.querySelector('p .hotdog-translation').textContent.startsWith('AI:'));
   });
 
@@ -212,8 +212,26 @@
     assert('otherTabKey' in T.store.hotdogCache, '다른 탭 항목 보존');
   });
 
+  test('캐시 삭제: 저장이 진행 중일 때 지워도 옛 항목이 저장소에 되살아나지 않는다', async () => {
+    await reset();
+    // 캐시 쓰기 요청이 background로 떠난 바로 그 순간에 팝업이 캐시를 지운 상황
+    let cleared = false;
+    T.onSend = (m) => {
+      if (cleared || m.action !== 'storageSet' || !m.items.hotdogCache) return;
+      cleared = true;
+      delete T.store.hotdogCache;
+      T.send({ action: 'clearCache' });
+    };
+    await T.send({ action: 'translate', targetLang: 'ko', engine: 'google' });
+    await waitFor(() => cleared, '캐시 쓰기 시작');
+    T.onSend = null;
+    await wait(80);
+    assertEqual(Object.keys(T.store.hotdogCache || {}).length, 0, '삭제 뒤 저장소');
+  });
+
   test('캐시 삭제가 되돌려지지 않는다', async () => {
     await reset();
+    await wait(50); // 앞 테스트의 저장이 끝난 뒤에 지운다
     delete T.store.hotdogCache;
     await T.send({ action: 'clearCache' });
     const before = T.google().length;
@@ -271,6 +289,18 @@
     assertEqual(T.listeners.length, 1, '메시지 리스너는 하나');
     assertEqual(document.querySelectorAll('#hotdog-ui-root').length, 1, 'UI 루트는 하나');
     assertEqual(document.getElementById('hotdog-ui-root').shadowRoot.querySelectorAll('.hotdog-fab-container').length, 1);
+  });
+
+  test('content script는 chrome.storage를 직접 쓰지 않는다 (background 경유)', async () => {
+    assertEqual(T.directStorage, [], '직접 접근 기록');
+    assert(T.requestedKeys().includes('hotdogCache'), '캐시는 background에 요청');
+  });
+
+  test('모듈 로드 순서가 어긋나면 바로 알 수 있다', async () => {
+    let message = '';
+    try { void H.imports.notLoadedYet; } catch (err) { message = err.message; }
+    assert(message.includes('notLoadedYet') && message.includes('manifest.json'), message);
+    assertEqual(H.imports.state, H.state, '로드된 이름은 그대로 꺼내진다');
   });
 
   await runTests();

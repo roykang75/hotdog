@@ -9,7 +9,7 @@
     transCache, loadCache, saveCache, cacheKey,
     translateTextGoogle, translateTextWithAI,
     ensureUiRoot, isInsideUi,
-  } = H;
+  } = H.imports;
 
   let selectionTooltip = null;
   let selectionAnchorRect = null;

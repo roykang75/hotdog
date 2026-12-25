@@ -66,7 +66,7 @@ hotdog/
 | 파일 | 역할 |
 |------|------|
 | `manifest.json` | 권한(`activeTab`, `storage`, `scripting`), 호스트 권한(`*://*/*` — 임의 AI 엔드포인트 호출용), 콘텐츠 스크립트 로드 순서, MAIN world 스크립트 등록 |
-| `background.js` | Google 번역 + AI(`/chat/completions`) 호출을 대신 수행하는 Service Worker (혼합 콘텐츠·CORS 우회). 메시지로는 서버 id만 받고 주소·API 키는 저장소에서 직접 읽음 |
+| `background.js` | Google 번역 + AI(`/chat/completions`) 호출을 대신 수행하는 Service Worker (혼합 콘텐츠·CORS 우회). 메시지로는 서버 id만 받고 주소·API 키는 저장소에서 직접 읽음. 콘텐츠 스크립트의 저장소 읽기·쓰기도 허용된 키에 한해 대행 |
 | `popup.js` | 엔진 드롭다운, AI 서버 등록/수정/삭제, 프리셋, 설정, 캐시 삭제, FAB 표시 스위치. 번역·요약은 활성 탭에 `translate`/`summarize` 요청만 보냄 |
 | `content/*.js` | 번역 대상 수집, 페이지·선택·자막 번역, 요약, 캐시, FAB. 팝업에서 눌러도 FAB에서 눌러도 같은 함수가 실행됨 |
 | `content.css` | 번역 텍스트, 자막 오버레이, YouTube 버튼 스타일 (FAB 등 확장 UI 스타일은 `content/ui-style.js`) |
@@ -74,7 +74,9 @@ hotdog/
 
 ### 콘텐츠 스크립트 구조
 
-- `content/`의 각 파일은 IIFE이며, 공용 객체 `window.__hotdog`에 함수를 내보내고(`Object.assign(H, {...})`) 앞선 파일의 것을 꺼내 쓴다. 파일 순서는 `manifest.json`의 `content_scripts[0].js`가 정한다.
+- `content/`의 각 파일은 IIFE이며, 공용 객체 `window.__hotdog`에 함수를 내보내고(`Object.assign(H, {...})`) 앞선 파일의 것을 `const { a, b } = H.imports`로 꺼내 쓴다. 파일 순서는 `manifest.json`의 `content_scripts[0].js`가 정하며, 순서가 어긋나 아직 없는 이름을 꺼내면 바로 예외가 난다.
+- 번역 상태(`H.state`)를 바꾼 쪽은 `stateChanged()`를 부르고, FAB은 `onStateChange()`로 구독해 다시 그린다. 그래서 앞에 로드되는 `page.js`가 뒤의 `fab.js`를 알 필요가 없다.
+- 콘텐츠 스크립트는 `chrome.storage`를 직접 쓰지 않는다. `background.js`가 저장소를 확장 문맥 전용(`TRUSTED_CONTEXTS`)으로 제한하고, 허용된 키(언어·엔진·FAB 설정·번역 캐시)만 `storageGet`/`storageSet` 메시지로 대신 읽고 써 준다. AI 서버 주소·API 키(`aiServers`)는 허용 목록에 없다.
 - 확장 UI(FAB, 요약 카드, 선택 번역 툴팁, 에러 토스트)는 `<html>` 아래 `#hotdog-ui-root`의 **Shadow DOM** 안에 있어 페이지 CSS와 서로 영향을 주지 않는다. 번역문·자막 오버레이·YouTube 버튼은 페이지 레이아웃을 따라야 하므로 페이지 DOM에 둔다.
 - 사이트 전용 수집기(YouTube, Gmail)는 `content/collect.js`의 `SITE_COLLECTORS` 표에 `{ name, match, collect }`로 등록한다.
 
@@ -97,7 +99,7 @@ hotdog/
 popup.js ──(tabs.sendMessage: translate / summarize)──► content/main.js
 FAB · 단축키 ─────────────────────────────────────────► (같은 함수)
                                                             │
-                 (runtime.sendMessage: googleTranslate / aiChat { serverId, messages })
+      (runtime.sendMessage: googleTranslate / aiChat { serverId, messages } / storageGet·Set)
                                                             ▼
                                                       background.js ──(fetch)──► Google 번역 / AI 서버
 ```
@@ -215,9 +217,13 @@ bash build.sh
 브라우저에서 도는 테스트가 `test/`에 있다. `chrome` API를 흉내 낸 대역 위에서 실제 소스 파일을 그대로 로드해 검증한다 (설치·빌드 불필요, Python 3와 Chrome만 있으면 된다).
 
 ```bash
-python3 test/server.py          # 기본 포트 8765
+python3 test/run.py             # 창 없는 Chrome으로 전체 실행, 실패가 있으면 종료 코드 1
+
+python3 test/server.py          # 눈으로 보며 돌릴 때: 기본 포트 8765
 # 브라우저에서 http://127.0.0.1:8765/test/ 를 열면 전체가 실행되고 결과가 표시된다
 ```
+
+`main`에 푸시하거나 PR을 열면 GitHub Actions(`.github/workflows/test.yml`)가 `test/run.py`를 실행한다.
 
 | 페이지 | 대상 |
 |------|------|

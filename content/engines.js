@@ -6,7 +6,7 @@
 
   const {
     callBackground,
-  } = H;
+  } = H.imports;
 
   // 바이트 ~900자 기준으로 구두점/공백 경계에서 분할 위치 선택
   function findSplitIndex(text) {

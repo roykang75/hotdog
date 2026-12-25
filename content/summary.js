@@ -8,7 +8,7 @@
     LANG_NAMES, chatWithAI, getTranslateSettings,
     collectSummaryText,
     ensureUiRoot, uiQuery,
-  } = H;
+  } = H.imports;
 
   const SUMMARY_TTL_MS = 5 * 60 * 1000;
   const summaryCache = new Map(); // url -> { text, ts }

@@ -8,7 +8,7 @@
     isYouTubeWatch, getTranslateSettings,
     transCache, loadCache, saveCache, cacheKey, cacheGet,
     translateTextGoogle, translateTextWithAI,
-  } = H;
+  } = H.imports;
 
   let subtitleSyncHandler = null;
   let subtitleSyncVideo = null;

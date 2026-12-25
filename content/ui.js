@@ -70,27 +70,6 @@
 
     const toast = document.createElement('div');
     toast.className = 'hotdog-error-toast';
-    // 호스트 페이지 테마/CSS에 영향받지 않도록 인라인으로 스타일 격리
-    toast.style.cssText = [
-      'all: revert',
-      'position: fixed',
-      'left: 50%',
-      'bottom: 24px',
-      'transform: translateX(-50%)',
-      'z-index: 2147483647',
-      'max-width: 360px',
-      'box-sizing: border-box',
-      'padding: 12px 16px',
-      'background: #1f2328',
-      'color: #ffd7d5',
-      'font: 500 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-      'border: 1px solid #f85149',
-      'border-radius: 10px',
-      'box-shadow: 0 6px 24px rgba(0,0,0,0.35)',
-      'cursor: pointer',
-      'white-space: pre-wrap',
-      'word-break: break-word',
-    ].join(';');
     toast.textContent = message;
     toast.addEventListener('click', () => toast.remove());
     ensureUiRoot().appendChild(toast);

@@ -6,7 +6,7 @@
 
   const {
     isYouTubeWatch,
-  } = H;
+  } = H.imports;
 
   // 번역 대상 블록 태그
   const BLOCK_TAGS = new Set([

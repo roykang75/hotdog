@@ -44,24 +44,22 @@ manageBtn.addEventListener('click', () => {
   showView('viewServers');
 });
 
-document.getElementById('clearCacheBtn').addEventListener('click', () => {
-  chrome.storage.local.remove('hotdogCache', () => {
-    // 열려 있는 탭의 메모리 캐시도 비운다 — 그대로 두면 그 탭의 다음 번역이
-    // 옛 캐시를 저장소에 다시 써서 삭제가 되돌려진다.
-    broadcastToTabs({ action: 'clearCache' });
-    settingsStatus.textContent = '번역 캐시가 삭제되었습니다.';
-    settingsStatus.className = 'status success';
-  });
+document.getElementById('clearCacheBtn').addEventListener('click', async () => {
+  await chrome.storage.local.remove('hotdogCache');
+  // 열려 있는 탭의 메모리 캐시도 비운다 — 그대로 두면 그 탭의 다음 번역이
+  // 옛 캐시를 저장소에 다시 써서 삭제가 되돌려진다.
+  await broadcastToTabs({ action: 'clearCache' });
+  settingsStatus.textContent = '번역 캐시가 삭제되었습니다.';
+  settingsStatus.className = 'status success';
 });
 
 // 열려 있는 모든 탭의 content script에 알린다 (content script가 없는 탭의 오류는 무시)
-function broadcastToTabs(message) {
-  chrome.tabs.query({}, (tabs) => {
-    for (const tab of tabs || []) {
-      if (tab.id == null) continue;
-      chrome.tabs.sendMessage(tab.id, message, () => void chrome.runtime.lastError);
-    }
-  });
+async function broadcastToTabs(message) {
+  const tabs = await chrome.tabs.query({});
+  for (const tab of tabs) {
+    if (tab.id == null) continue;
+    chrome.tabs.sendMessage(tab.id, message).catch(() => {});
+  }
 }
 
 // --- 플로팅 버튼(FAB) 표시 스위치 ---
@@ -133,7 +131,8 @@ summarizeBtn.addEventListener('click', async () => {
 
 // --- 마이그레이션 + 초기 로드 ---
 
-chrome.storage.local.get(['targetLang', 'engine', 'aiEndpoint', 'aiModel', 'aiApiKey', 'aiServers', 'captureHideSec', 'fabVisible'], (result) => {
+async function loadSettings() {
+  const result = await chrome.storage.local.get(['targetLang', 'engine', 'aiEndpoint', 'aiModel', 'aiApiKey', 'aiServers', 'captureHideSec', 'fabVisible']);
   // 기존 flat 키 → aiServers 배열 마이그레이션
   if (result.aiEndpoint && !result.aiServers) {
     const migrated = {
@@ -145,8 +144,9 @@ chrome.storage.local.get(['targetLang', 'engine', 'aiEndpoint', 'aiModel', 'aiAp
     };
     aiServers = [migrated];
     const newEngine = result.engine === 'ai' ? `ai:${migrated.id}` : (result.engine || 'google');
-    chrome.storage.local.set({ aiServers, engine: newEngine });
-    chrome.storage.local.remove(['aiEndpoint', 'aiModel', 'aiApiKey']);
+    await chrome.storage.local.set({ aiServers, engine: newEngine });
+    await chrome.storage.local.remove(['aiEndpoint', 'aiModel', 'aiApiKey']);
+    result.engine = newEngine;
   } else {
     aiServers = result.aiServers || [];
   }
@@ -165,15 +165,16 @@ chrome.storage.local.get(['targetLang', 'engine', 'aiEndpoint', 'aiModel', 'aiAp
     const serverId = engine.slice(3);
     if (!aiServers.find((s) => s.id === serverId)) {
       engineSelect.value = 'google';
-      chrome.storage.local.set({ engine: 'google' });
+      await chrome.storage.local.set({ engine: 'google' });
     } else {
       engineSelect.value = engine;
     }
   } else {
     engineSelect.value = engine;
   }
-  updateSummarizeBtn();
-});
+  updateSummarizeBtn();}
+
+loadSettings();
 
 // --- 엔진 드롭다운 ---
 
@@ -341,7 +342,7 @@ function isValidEndpoint(url) {
   }
 }
 
-saveServerBtn.addEventListener('click', () => {
+saveServerBtn.addEventListener('click', async () => {
   const name = serverNameInput.value.trim();
   const endpoint = serverEndpointInput.value.trim();
   const model = serverModelInput.value.trim();
@@ -372,16 +373,15 @@ saveServerBtn.addEventListener('click', () => {
     aiServers.push({ id: crypto.randomUUID(), name, endpoint, model, apiKey });
   }
 
-  chrome.storage.local.set({ aiServers }, () => {
-    renderEngineOptions();
-    renderServerList();
-    showView('viewServers');
-  });
+  await chrome.storage.local.set({ aiServers });
+  renderEngineOptions();
+  renderServerList();
+  showView('viewServers');
 });
 
 // --- 서버 삭제 ---
 
-function deleteServer(id) {
+async function deleteServer(id) {
   if (!confirm('이 서버를 삭제하시겠습니까?')) return;
 
   aiServers = aiServers.filter((s) => s.id !== id);
@@ -392,10 +392,9 @@ function deleteServer(id) {
     chrome.storage.local.set({ engine: 'google' });
   }
 
-  chrome.storage.local.set({ aiServers }, () => {
-    renderEngineOptions();
-    renderServerList();
-  });
+  await chrome.storage.local.set({ aiServers });
+  renderEngineOptions();
+  renderServerList();
 }
 
 // --- 번역 ---

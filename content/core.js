@@ -16,6 +16,28 @@
     },
   });
 
+  // 다른 모듈의 것을 꺼낼 때 쓴다:  const { a, b } = H.imports;
+  // 아직 로드되지 않은 이름을 꺼내면(= manifest.json의 파일 순서가 어긋남) 조용히 undefined가
+  // 되는 대신 바로 예외가 나서 원인을 알 수 있다.
+  H.imports = new Proxy(H, {
+    get(target, name) {
+      if (typeof name === 'string' && !(name in target)) {
+        throw new Error(`[hotdog] '${name}' is not loaded yet — check the content_scripts order in manifest.json`);
+      }
+      return target[name];
+    },
+  });
+
+  // state를 바꾼 쪽이 stateChanged()를 부르면 구독자(FAB 표시 등)가 다시 그린다.
+  // 덕분에 page.js가 뒤에 로드되는 fab.js를 직접 알 필요가 없다.
+  const stateListeners = [];
+  function onStateChange(listener) {
+    stateListeners.push(listener);
+  }
+  function stateChanged() {
+    for (const listener of stateListeners) listener(H.state);
+  }
+
   function isYouTubeWatch() {
     return location.hostname.includes('youtube.com') && location.pathname === '/watch';
   }
@@ -25,16 +47,22 @@
     return chrome.runtime.sendMessage(message);
   }
 
+  // content script는 chrome.storage를 직접 쓰지 않는다. background가 저장소 접근 수준을
+  // TRUSTED_CONTEXTS로 제한하고, 허용된 키만 대신 읽고 써 준다 — AI 서버 주소·키(aiServers)는
+  // 그 목록에 없어 페이지 쪽 프로세스로 넘어오지 않는다.
   async function storageGet(keys) {
-    return chrome.storage.local.get(keys);
+    const res = await callBackground({ action: 'storageGet', keys: [].concat(keys) });
+    if (!res?.success) throw new Error(res?.error || 'storage read failed');
+    return res.items;
   }
 
   async function storageSet(items) {
-    return chrome.storage.local.set(items);
+    const res = await callBackground({ action: 'storageSet', items });
+    if (!res?.success) throw new Error(res?.error || 'storage write failed');
   }
 
   // 번역 설정을 읽는다. overrides(팝업이 방금 고른 값)가 있으면 저장된 값보다 우선한다.
-  // AI 서버는 id와 모델명만 다룬다 — 주소와 API 키가 든 aiServers는 여기서 읽지 않고,
+  // AI 서버는 id와 모델명만 다룬다 — 주소와 API 키가 든 aiServers는 읽을 수 없고,
   // 모델명만 background에 물어본다.
   //   반환: { targetLang, ai: { serverId, model } | null, engineKey }
   async function getTranslateSettings(overrides = {}) {
@@ -55,6 +83,7 @@
   }
 
   Object.assign(H, {
+    onStateChange, stateChanged,
     isYouTubeWatch, callBackground, storageGet, storageSet, getTranslateSettings,
   });
 })();
